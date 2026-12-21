@@ -60,7 +60,17 @@ export async function apiFetch(url, options = {}) {
     data = await res.json();
   }
   if (!res.ok) {
-    const msg = data?.detail || `Request failed (${res.status})`;
+    let msg = `Request failed (${res.status})`;
+    if (typeof data?.detail === "string") {
+      msg = data.detail;
+    } else if (Array.isArray(data?.detail) && data.detail.length) {
+      msg = data.detail
+        .map((item) => {
+          const field = Array.isArray(item.loc) ? item.loc[item.loc.length - 1] : "";
+          return field ? `${field}: ${item.msg}` : item.msg;
+        })
+        .join(" | ");
+    }
     throw new Error(msg);
   }
   return data;

@@ -555,6 +555,12 @@ async function init() {
 
   regForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const submitBtn = document.getElementById("reg-submit-btn") || regForm.querySelector('button[type="submit"]');
+    const originalText = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Creating account...";
+    }
     try {
       const res = await apiFetch("/api/auth/register", {
         method: "POST",
@@ -571,6 +577,11 @@ async function init() {
       await loadDashboard(true);
     } catch (err) {
       showToast(err.message, "error");
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = originalText;
+      }
     }
   });
 
