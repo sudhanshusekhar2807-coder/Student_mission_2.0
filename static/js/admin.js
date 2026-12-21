@@ -807,11 +807,11 @@ async function init() {
         body: JSON.stringify({
           email: document.getElementById("admin-email").value.trim(),
           password: document.getElementById("admin-password").value,
+          expected_role: "admin",
         }),
       });
       if (res.user.role !== "admin") {
-        showToast("This account is a student account. Redirecting to Student Portal...", "error");
-        setTimeout(() => (window.location.href = "/student"), 1000);
+        showToast("This is a Student account. Please sign in at the Student Portal instead.", "error");
         return;
       }
       showAuth(false);

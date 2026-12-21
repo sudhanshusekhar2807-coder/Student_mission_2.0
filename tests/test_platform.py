@@ -582,5 +582,41 @@ def test_production_hardening_and_input_validation(
     assert svg_pay.status_code == 400
 
 
+def test_login_expected_role_blocks_cross_portal_login(client: TestClient) -> None:
+    # Admin credentials rejected on Student portal login (no session cookie set)
+    client.post("/api/auth/logout")
+    wrong_stu = client.post(
+        "/api/auth/login",
+        json={"email": "admin@studentmission.in", "password": "Admin@123", "expected_role": "student"},
+    )
+    assert wrong_stu.status_code == 403
+    assert "Admin Panel" in wrong_stu.json()["detail"]
+    assert client.get("/api/auth/me").json()["user"] is None
+
+    # Student credentials rejected on Admin panel login (no session cookie set)
+    wrong_adm = client.post(
+        "/api/auth/login",
+        json={"email": "student@studentmission.in", "password": "Student@123", "expected_role": "admin"},
+    )
+    assert wrong_adm.status_code == 403
+    assert "Student Portal" in wrong_adm.json()["detail"]
+    assert client.get("/api/auth/me").json()["user"] is None
+
+    # Matching expected_role succeeds
+    ok_stu = client.post(
+        "/api/auth/login",
+        json={"email": "student@studentmission.in", "password": "Student@123", "expected_role": "student"},
+    )
+    assert ok_stu.status_code == 200
+    assert ok_stu.json()["user"]["role"] == "student"
+
+    ok_adm = client.post(
+        "/api/auth/login",
+        json={"email": "admin@studentmission.in", "password": "Admin@123", "expected_role": "admin"},
+    )
+    assert ok_adm.status_code == 200
+    assert ok_adm.json()["user"]["role"] == "admin"
+
+
 
 

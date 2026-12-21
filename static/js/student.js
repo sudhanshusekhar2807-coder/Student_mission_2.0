@@ -540,10 +540,11 @@ async function init() {
         body: JSON.stringify({
           email: document.getElementById("login-email").value.trim(),
           password: document.getElementById("login-password").value,
+          expected_role: "student",
         }),
       });
-      if (res.user.role === "admin") {
-        window.location.href = "/admin";
+      if (res.user.role !== "student") {
+        showToast("This is an Admin account. Please sign in at the Admin Panel instead.", "error");
         return;
       }
       showAuth(false);

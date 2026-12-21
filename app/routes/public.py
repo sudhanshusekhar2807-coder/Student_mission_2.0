@@ -36,6 +36,7 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=120)
     password: str = Field(..., min_length=1, max_length=100)
+    expected_role: Optional[str] = Field(default=None, pattern="^(student|admin)$")
 
 
 class EnquiryRequest(BaseModel):
@@ -211,6 +212,16 @@ def login(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
     if not row["is_active"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account has been deactivated by Admin.")
+    if payload.expected_role and row["role"] != payload.expected_role:
+        if payload.expected_role == "student":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This is an Admin account. Please sign in at the Admin Panel instead.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This is a Student account. Please sign in at the Student Portal instead.",
+        )
 
     clear_failed_logins(rate_key)
     set_session_cookie(response, int(row["id"]), row["role"])
