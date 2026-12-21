@@ -1,15 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "version": 2,
   "functions": {
-    "api/index.py": {
-      "includeFiles": "static/**"
+    "app/main.py": {
+      "includeFiles": "static/**",
+      "excludeFiles": "{tests/**,fixtures/**}"
     }
-  },
-  "rewrites": [
-    {
-      "source": "/(.*)",
-      "destination": "/api/index"
-    }
-  ]
+  }
 }
