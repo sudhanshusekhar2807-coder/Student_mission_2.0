@@ -642,12 +642,26 @@ def test_security_audit_hardening_fixes(client: TestClient) -> None:
     # 3. Registration email & 8-char password enforcement
     bad_email = client.post(
         "/api/auth/register",
-        json={"name": "Bad Email", "email": "not-an-email", "phone": "9876543210", "password": "StrongPassword1", "otp_code": "123456"},
+        json={
+            "name": "Bad Email",
+            "email": "not-an-email",
+            "phone": "9876543210",
+            "password": "StrongPassword1",
+            "otp_code": "123456",
+            "consent_accepted": True,
+        },
     )
     assert bad_email.status_code == 400
     short_pw = client.post(
         "/api/auth/register",
-        json={"name": "Short Pw", "email": "shortpw@example.com", "phone": "9876543210", "password": "short", "otp_code": "123456"},
+        json={
+            "name": "Short Pw",
+            "email": "shortpw@example.com",
+            "phone": "9876543210",
+            "password": "short",
+            "otp_code": "123456",
+            "consent_accepted": True,
+        },
     )
     assert short_pw.status_code == 422
 
@@ -757,8 +771,27 @@ def test_email_otp_registration_and_forgot_password_flows(
     assert exc.value.status_code == 503
     monkeypatch.setenv("SM_ENV", "development")
 
-    # 3. Full two-step Student Registration with OTP verification
+    # 3. Full two-step Student Registration with DPDP consent + OTP verification
     monkeypatch.setenv("SM_ALLOW_DEV_OTP", "true")
+    # Legal pages served cleanly under CSP
+    priv_res = client.get("/privacy")
+    assert priv_res.status_code == 200 and "DPDP Act" in priv_res.text and "Grievance Officer" in priv_res.text
+    terms_res = client.get("/terms")
+    assert terms_res.status_code == 200 and "Usage of Personal Data" in terms_res.text
+
+    # Reject OTP request and registration without explicit consent
+    no_consent_otp = client.post(
+        "/api/auth/register/send-otp",
+        json={
+            "name": "Riya Patel",
+            "email": "riya@studentmission.in",
+            "phone": "9876543210",
+            "password": "RiyaPassword!1",
+            "consent_accepted": False,
+        },
+    )
+    assert no_consent_otp.status_code == 400
+
     send_res = client.post(
         "/api/auth/register/send-otp",
         json={
@@ -766,6 +799,8 @@ def test_email_otp_registration_and_forgot_password_flows(
             "email": "riya@studentmission.in",
             "phone": "9876543210",
             "password": "RiyaPassword!1",
+            "consent_accepted": True,
+            "guardian_consent": True,
         },
     )
     assert send_res.status_code == 200
@@ -781,11 +816,26 @@ def test_email_otp_registration_and_forgot_password_flows(
             "phone": "9876543210",
             "password": "RiyaPassword!1",
             "otp_code": "000000" if reg_otp != "000000" else "999999",
+            "consent_accepted": True,
         },
     )
     assert bad_reg.status_code == 400
 
-    # Correct OTP creates student account & logs them in
+    # Valid OTP without consent still rejected
+    no_consent_reg = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Riya Patel",
+            "email": "riya@studentmission.in",
+            "phone": "9876543210",
+            "password": "RiyaPassword!1",
+            "otp_code": reg_otp,
+            "consent_accepted": False,
+        },
+    )
+    assert no_consent_reg.status_code == 400
+
+    # Correct OTP + consent creates student account & records DPDP audit columns
     ok_reg = client.post(
         "/api/auth/register",
         json={
@@ -794,10 +844,23 @@ def test_email_otp_registration_and_forgot_password_flows(
             "phone": "9876543210",
             "password": "RiyaPassword!1",
             "otp_code": reg_otp,
+            "consent_accepted": True,
+            "guardian_consent": True,
         },
     )
     assert ok_reg.status_code == 201
     assert ok_reg.json()["user"]["role"] == "student"
+
+    from app.database import get_connection
+    conn = get_connection()
+    c_row = conn.execute(
+        "SELECT consent_accepted, consent_at, consent_version, is_minor_guardian_consent FROM users WHERE email = 'riya@studentmission.in'"
+    ).fetchone()
+    conn.close()
+    assert c_row["consent_accepted"] == 1
+    assert c_row["consent_version"] == "2026-12-22"
+    assert c_row["is_minor_guardian_consent"] == 1
+    assert c_row["consent_at"]
 
     # 4. Forgot password returns generic message for unknown email (no enumeration)
     unk = client.post("/api/auth/forgot-password/send-otp", json={"email": "nobody@example.com"})

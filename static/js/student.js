@@ -597,8 +597,14 @@ async function init() {
     const email = document.getElementById("reg-email").value.trim();
     const phone = document.getElementById("reg-phone").value.trim();
     const password = document.getElementById("reg-password").value;
+    const consent_accepted = document.getElementById("reg-consent").checked;
+    const guardian_consent = document.getElementById("reg-guardian-consent").checked;
     if (name.length < 2 || !email || phone.replace(/\D/g, "").length < 10 || password.length < 8) {
       showToast("Fill name, valid email, 10-digit phone, and password (min 8 chars) first.", "error");
+      return;
+    }
+    if (!consent_accepted) {
+      showToast("Please accept the Terms & Conditions, Privacy Policy, and Data Usage Notice first.", "error");
       return;
     }
     const prevText = triggerBtn ? triggerBtn.textContent : "";
@@ -610,7 +616,7 @@ async function init() {
       const res = await apiFetch("/api/auth/register/send-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, phone, password }),
+        body: JSON.stringify({ name, email, phone, password, consent_accepted, guardian_consent }),
       });
       document.getElementById("reg-otp-notice").textContent = res.message;
       regStep1.classList.add("hidden");
@@ -660,6 +666,8 @@ async function init() {
           phone: document.getElementById("reg-phone").value.trim(),
           password: document.getElementById("reg-password").value,
           otp_code,
+          consent_accepted: document.getElementById("reg-consent").checked,
+          guardian_consent: document.getElementById("reg-guardian-consent").checked,
         }),
       });
       showToast(res.message, "success");

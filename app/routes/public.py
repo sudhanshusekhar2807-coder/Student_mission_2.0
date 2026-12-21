@@ -34,6 +34,7 @@ router = APIRouter(prefix="/api", tags=["public"])
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 OTP_TTL_SECONDS = 600  # 10 minutes
 OTP_MAX_ATTEMPTS = 5
+DPDP_POLICY_VERSION = "2026-12-22"
 
 
 class SendRegisterOtpRequest(BaseModel):
@@ -41,6 +42,8 @@ class SendRegisterOtpRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=120)
     phone: str = Field(..., min_length=8, max_length=20)
     password: str = Field(..., min_length=8, max_length=100)
+    consent_accepted: bool = False
+    guardian_consent: bool = False
 
 
 class RegisterRequest(BaseModel):
@@ -49,6 +52,8 @@ class RegisterRequest(BaseModel):
     phone: str = Field(..., min_length=8, max_length=20)
     password: str = Field(..., min_length=8, max_length=100)
     otp_code: str = Field(..., pattern=r"^\d{6}$")
+    consent_accepted: bool = False
+    guardian_consent: bool = False
     requested_group_id: Optional[int] = None
 
 
@@ -275,6 +280,11 @@ def send_register_otp(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Send a real 6-digit email verification OTP before creating a student account."""
+    if not payload.consent_accepted:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please accept the Terms & Conditions, Privacy Policy, and Data Usage Notice to continue.",
+        )
     email = payload.email.strip().lower()
     if not _EMAIL_RE.match(email):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid email address.")
@@ -322,6 +332,11 @@ def register_student(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Verify email OTP and register a new student account."""
+    if not payload.consent_accepted:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please accept the Terms & Conditions, Privacy Policy, and Data Usage Notice to create an account.",
+        )
     ip = get_client_ip(request)
     reg_key = f"reg:{ip}"
     check_rate_limit_db(
@@ -342,8 +357,20 @@ def register_student(
 
     now = utc_now_iso()
     cur = conn.execute(
-        "INSERT INTO users (name, email, phone, password_hash, role, is_active, token_version, created_at) VALUES (?, ?, ?, ?, 'student', 1, 1, ?)",
-        (payload.name.strip(), email, payload.phone.strip(), hash_password(payload.password), now),
+        """INSERT INTO users (
+               name, email, phone, password_hash, role, is_active, token_version,
+               consent_accepted, consent_at, consent_version, is_minor_guardian_consent, created_at
+           ) VALUES (?, ?, ?, ?, 'student', 1, 1, 1, ?, ?, ?, ?)""",
+        (
+            payload.name.strip(),
+            email,
+            payload.phone.strip(),
+            hash_password(payload.password),
+            now,
+            DPDP_POLICY_VERSION,
+            1 if payload.guardian_consent else 0,
+            now,
+        ),
     )
     student_id = cur.lastrowid
     conn.commit()

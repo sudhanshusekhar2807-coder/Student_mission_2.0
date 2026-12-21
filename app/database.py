@@ -214,6 +214,10 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL CHECK(role IN ('admin', 'student')),
     is_active INTEGER NOT NULL DEFAULT 1,
     token_version INTEGER NOT NULL DEFAULT 1,
+    consent_accepted INTEGER NOT NULL DEFAULT 0,
+    consent_at TEXT NOT NULL DEFAULT '',
+    consent_version TEXT NOT NULL DEFAULT '',
+    is_minor_guardian_consent INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -496,11 +500,23 @@ def init_db() -> None:
             conn.execute("SELECT pg_advisory_xact_lock(202602)")
             conn.executescript(POSTGRES_SCHEMA_SQL)
             conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1")
+            conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_accepted INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_at TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_version TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_minor_guardian_consent INTEGER NOT NULL DEFAULT 0")
         else:
             conn.executescript(SQLITE_SCHEMA_SQL)
             user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
             if "token_version" not in user_cols:
                 conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+            if "consent_accepted" not in user_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN consent_accepted INTEGER NOT NULL DEFAULT 0")
+            if "consent_at" not in user_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN consent_at TEXT NOT NULL DEFAULT ''")
+            if "consent_version" not in user_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN consent_version TEXT NOT NULL DEFAULT ''")
+            if "is_minor_guardian_consent" not in user_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN is_minor_guardian_consent INTEGER NOT NULL DEFAULT 0")
 
         now = utc_now_iso()
 

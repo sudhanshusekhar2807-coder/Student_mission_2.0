@@ -124,3 +124,13 @@ def serve_student_portal() -> FileResponse:
 @app.get("/admin")
 def serve_admin_panel() -> FileResponse:
     return FileResponse(STATIC_DIR / "admin.html")
+
+
+@app.get("/privacy")
+def serve_privacy_policy() -> FileResponse:
+    return FileResponse(STATIC_DIR / "privacy.html")
+
+
+@app.get("/terms")
+def serve_terms() -> FileResponse:
+    return FileResponse(STATIC_DIR / "terms.html")

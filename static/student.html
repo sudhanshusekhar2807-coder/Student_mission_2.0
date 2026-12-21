@@ -67,6 +67,22 @@
             <label for="reg-password">Password (min 8 chars) *</label>
             <input id="reg-password" type="password" minlength="8" maxlength="100" required />
           </div>
+          <label style="display:flex;align-items:flex-start;gap:0.55rem;font-size:0.82rem;color:var(--muted);line-height:1.4;cursor:pointer;">
+            <input id="reg-consent" type="checkbox" required style="margin-top:0.2rem;flex-shrink:0;" />
+            <span>
+              I have read and agree to the
+              <a href="/terms" target="_blank" rel="noopener" style="color:var(--indigo);font-weight:600;">Terms &amp; Conditions</a>,
+              <a href="/privacy" target="_blank" rel="noopener" style="color:var(--indigo);font-weight:600;">Privacy Policy</a>, and
+              <a href="/privacy#data-usage" target="_blank" rel="noopener" style="color:var(--indigo);font-weight:600;">Data Usage Notice</a>
+              (DPDP Act, 2023), and consent to processing of my personal data for coaching, portal access, assessments, and OTP verification. *
+            </span>
+          </label>
+          <label style="display:flex;align-items:flex-start;gap:0.55rem;font-size:0.8rem;color:var(--muted);line-height:1.4;cursor:pointer;">
+            <input id="reg-guardian-consent" type="checkbox" style="margin-top:0.2rem;flex-shrink:0;" />
+            <span>
+              If I am under 18 years of age, my parent or legal guardian has reviewed and consented to my registration and data usage (<a href="/privacy#children" target="_blank" rel="noopener" style="color:var(--indigo);">Section 9 Notice</a>).
+            </span>
+          </label>
           <button id="reg-send-otp-btn" type="button" class="btn btn-amber">Send Verification OTP</button>
         </div>
 
@@ -108,6 +124,14 @@
         </div>
         <button id="stu-fp-back-btn" type="button" class="btn btn-outline btn-sm">&larr; Back to Login</button>
       </form>
+
+      <div style="margin-top:1.15rem;padding-top:0.85rem;border-top:1px solid var(--border);display:flex;justify-content:center;gap:1rem;font-size:0.8rem;color:var(--muted);">
+        <a href="/privacy" target="_blank" rel="noopener" style="color:var(--indigo);">Privacy Policy</a>
+        <span>&bull;</span>
+        <a href="/terms" target="_blank" rel="noopener" style="color:var(--indigo);">Terms &amp; Conditions</a>
+        <span>&bull;</span>
+        <a href="/privacy#data-usage" target="_blank" rel="noopener" style="color:var(--indigo);">Data Usage</a>
+      </div>
     </div>
   </div>
 
