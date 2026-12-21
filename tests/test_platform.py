@@ -638,12 +638,12 @@ def test_security_audit_hardening_fixes(client: TestClient) -> None:
     # 3. Registration email & 8-char password enforcement
     bad_email = client.post(
         "/api/auth/register",
-        json={"name": "Bad Email", "email": "not-an-email", "phone": "9876543210", "password": "StrongPassword1"},
+        json={"name": "Bad Email", "email": "not-an-email", "phone": "9876543210", "password": "StrongPassword1", "otp_code": "123456"},
     )
     assert bad_email.status_code == 400
     short_pw = client.post(
         "/api/auth/register",
-        json={"name": "Short Pw", "email": "shortpw@example.com", "phone": "9876543210", "password": "short"},
+        json={"name": "Short Pw", "email": "shortpw@example.com", "phone": "9876543210", "password": "short", "otp_code": "123456"},
     )
     assert short_pw.status_code == 422
 
@@ -719,6 +719,167 @@ def test_security_audit_hardening_fixes(client: TestClient) -> None:
         assert r.status_code == 401
     blocked = client.post("/api/auth/login", json={"email": "victim@example.com", "password": "wrong"})
     assert blocked.status_code == 429
+
+
+def test_email_otp_registration_and_forgot_password_flows(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from app.email_service import send_otp_email
+
+    # 1. Brevo HTTP API payload check via MockTransport
+    captured: list[dict] = []
+
+    def brevo_handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+        assert request.url.path == "/v3/smtp/email"
+        assert request.headers.get("api-key") == "test-brevo-key"
+        captured.append(_json.loads(request.content.decode("utf-8")))
+        return httpx.Response(201, json={"messageId": "<msg-1>"})
+
+    monkeypatch.setenv("BREVO_API_KEY", "test-brevo-key")
+    monkeypatch.setenv("SM_EMAIL_FROM", "sender@example.com")
+    mock_http = httpx.Client(transport=httpx.MockTransport(brevo_handler))
+    assert send_otp_email("new@example.com", "482913", "register", "Riya", client=mock_http) is True
+    assert captured[0]["to"][0]["email"] == "new@example.com"
+    assert "482913" in captured[0]["htmlContent"]
+
+    # 2. Missing BREVO_API_KEY fails closed with 503 in production
+    monkeypatch.delenv("BREVO_API_KEY", raising=False)
+    monkeypatch.setenv("SM_ENV", "production")
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc:
+        send_otp_email("new@example.com", "111222", "register")
+    assert exc.value.status_code == 503
+    monkeypatch.setenv("SM_ENV", "development")
+
+    # 3. Full two-step Student Registration with OTP verification
+    monkeypatch.setenv("SM_ALLOW_DEV_OTP", "true")
+    send_res = client.post(
+        "/api/auth/register/send-otp",
+        json={
+            "name": "Riya Patel",
+            "email": "riya@studentmission.in",
+            "phone": "9876543210",
+            "password": "RiyaPassword!1",
+        },
+    )
+    assert send_res.status_code == 200
+    reg_otp = send_res.json()["dev_otp"]
+    assert len(reg_otp) == 6 and reg_otp.isdigit()
+
+    # Wrong OTP fails
+    bad_reg = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Riya Patel",
+            "email": "riya@studentmission.in",
+            "phone": "9876543210",
+            "password": "RiyaPassword!1",
+            "otp_code": "000000" if reg_otp != "000000" else "999999",
+        },
+    )
+    assert bad_reg.status_code == 400
+
+    # Correct OTP creates student account & logs them in
+    ok_reg = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Riya Patel",
+            "email": "riya@studentmission.in",
+            "phone": "9876543210",
+            "password": "RiyaPassword!1",
+            "otp_code": reg_otp,
+        },
+    )
+    assert ok_reg.status_code == 201
+    assert ok_reg.json()["user"]["role"] == "student"
+
+    # 4. Forgot password returns generic message for unknown email (no enumeration)
+    unk = client.post("/api/auth/forgot-password/send-otp", json={"email": "nobody@example.com"})
+    assert unk.status_code == 200
+    assert "dev_otp" not in unk.json()
+
+    # 5. Student Forgot Password resets password and revokes old session cookie
+    old_stu_cookie = client.cookies.get("sm_session")
+    fp_stu = client.post(
+        "/api/auth/forgot-password/send-otp",
+        json={"email": "riya@studentmission.in", "expected_role": "student"},
+    )
+    assert fp_stu.status_code == 200
+    stu_reset_otp = fp_stu.json()["dev_otp"]
+
+    # Wrong portal role blocked on reset
+    wrong_role_reset = client.post(
+        "/api/auth/forgot-password/reset",
+        json={
+            "email": "riya@studentmission.in",
+            "otp_code": stu_reset_otp,
+            "new_password": "RiyaNewPassword!9",
+            "expected_role": "admin",
+        },
+    )
+    assert wrong_role_reset.status_code == 403
+
+    # Re-issue OTP (consumed by failed role check) and reset on student portal
+    stu_reset_otp = client.post(
+        "/api/auth/forgot-password/send-otp",
+        json={"email": "riya@studentmission.in", "expected_role": "student"},
+    ).json()["dev_otp"]
+    ok_reset = client.post(
+        "/api/auth/forgot-password/reset",
+        json={
+            "email": "riya@studentmission.in",
+            "otp_code": stu_reset_otp,
+            "new_password": "RiyaNewPassword!9",
+            "expected_role": "student",
+        },
+    )
+    assert ok_reset.status_code == 200
+
+    # Old cookie revoked
+    client.cookies.clear()
+    client.cookies.set("sm_session", old_stu_cookie)
+    assert client.get("/api/auth/me").json()["user"] is None
+    client.cookies.clear()
+    _login(client, "riya@studentmission.in", "RiyaNewPassword!9")
+
+    # 6. Admin Forgot Password OTP reset works end-to-end
+    fp_adm = client.post(
+        "/api/auth/forgot-password/send-otp",
+        json={"email": "admin@studentmission.in", "expected_role": "admin"},
+    )
+    assert fp_adm.status_code == 200
+    adm_otp = fp_adm.json()["dev_otp"]
+    adm_reset = client.post(
+        "/api/auth/forgot-password/reset",
+        json={
+            "email": "admin@studentmission.in",
+            "otp_code": adm_otp,
+            "new_password": "AdminNewStrongPass!88",
+            "expected_role": "admin",
+        },
+    )
+    assert adm_reset.status_code == 200
+    _login(client, "admin@studentmission.in", "AdminNewStrongPass!88")
+
+    # 7. OTP max-attempt lockout (5 wrong attempts invalidate the OTP)
+    lock_otp = client.post(
+        "/api/auth/forgot-password/send-otp",
+        json={"email": "riya@studentmission.in", "expected_role": "student"},
+    ).json()["dev_otp"]
+    wrong_code = "111111" if lock_otp != "111111" else "222222"
+    for idx in range(4):
+        res = client.post(
+            "/api/auth/forgot-password/reset",
+            json={"email": "riya@studentmission.in", "otp_code": wrong_code, "new_password": "AnotherPassword!9"},
+        )
+        assert res.status_code == 400, (idx, res.text)
+    lock_res = client.post(
+        "/api/auth/forgot-password/reset",
+        json={"email": "riya@studentmission.in", "otp_code": wrong_code, "new_password": "AnotherPassword!9"},
+    )
+    assert lock_res.status_code == 429
 
 
 

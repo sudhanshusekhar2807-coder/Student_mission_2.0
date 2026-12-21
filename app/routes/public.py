@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import secrets
 import sqlite3
+import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -15,17 +18,29 @@ from app.auth import (
     clear_rate_limit_db,
     clear_session_cookie,
     get_client_ip,
+    hash_otp_code,
     hash_password,
     is_production,
     record_rate_limit_hit_db,
     set_session_cookie,
+    verify_otp_code,
     verify_password,
 )
 from app.database import get_db, utc_now_iso
 from app.deps import get_current_user, get_optional_user, get_student_group_ids, serve_stored_file
+from app.email_service import is_email_configured, send_otp_email
 
 router = APIRouter(prefix="/api", tags=["public"])
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+OTP_TTL_SECONDS = 600  # 10 minutes
+OTP_MAX_ATTEMPTS = 5
+
+
+class SendRegisterOtpRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    email: str = Field(..., min_length=5, max_length=120)
+    phone: str = Field(..., min_length=8, max_length=20)
+    password: str = Field(..., min_length=8, max_length=100)
 
 
 class RegisterRequest(BaseModel):
@@ -33,7 +48,20 @@ class RegisterRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=120)
     phone: str = Field(..., min_length=8, max_length=20)
     password: str = Field(..., min_length=8, max_length=100)
+    otp_code: str = Field(..., pattern=r"^\d{6}$")
     requested_group_id: Optional[int] = None
+
+
+class ForgotPasswordSendOtpRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    expected_role: Optional[str] = Field(default=None, pattern=r"^(student|admin)$")
+
+
+class ForgotPasswordResetRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    otp_code: str = Field(..., pattern=r"^\d{6}$")
+    new_password: str = Field(..., min_length=8, max_length=100)
+    expected_role: Optional[str] = Field(default=None, pattern=r"^(student|admin)$")
 
 
 class LoginRequest(BaseModel):
@@ -169,6 +197,113 @@ def submit_enquiry(
     return {"id": cur.lastrowid, "message": "Enquiry submitted! Our academic counselor will reach out shortly."}
 
 
+def _issue_otp(conn: sqlite3.Connection, email: str, purpose: str) -> str:
+    """Invalidate previous unconsumed OTPs for (email, purpose) and store a newly generated hashed OTP."""
+    norm_email = email.strip().lower()
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    expires_at = int(time.time()) + OTP_TTL_SECONDS
+    conn.execute(
+        "UPDATE otp_codes SET consumed = 1 WHERE LOWER(email) = ? AND purpose = ? AND consumed = 0",
+        (norm_email, purpose),
+    )
+    conn.execute(
+        """INSERT INTO otp_codes (email, purpose, code_hash, attempts, expires_at, consumed, created_at)
+           VALUES (?, ?, ?, 0, ?, 0, ?)""",
+        (norm_email, purpose, hash_otp_code(norm_email, purpose, code), expires_at, utc_now_iso()),
+    )
+    conn.commit()
+    return code
+
+
+def _consume_and_verify_otp(conn: sqlite3.Connection, email: str, purpose: str, otp_code: str) -> None:
+    """Verify the latest active OTP with expiry and max-attempt lockout."""
+    norm_email = email.strip().lower()
+    row = conn.execute(
+        """SELECT * FROM otp_codes
+           WHERE LOWER(email) = ? AND purpose = ? AND consumed = 0
+           ORDER BY id DESC LIMIT 1""",
+        (norm_email, purpose),
+    ).fetchone()
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No active OTP found. Please request a new OTP.",
+        )
+    if int(time.time()) > int(row["expires_at"]):
+        conn.execute("UPDATE otp_codes SET consumed = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="OTP has expired. Please request a new OTP.",
+        )
+    if int(row["attempts"]) >= OTP_MAX_ATTEMPTS:
+        conn.execute("UPDATE otp_codes SET consumed = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many incorrect OTP attempts. Please request a new OTP.",
+        )
+    if not verify_otp_code(norm_email, purpose, otp_code, row["code_hash"]):
+        next_attempts = int(row["attempts"]) + 1
+        consumed = 1 if next_attempts >= OTP_MAX_ATTEMPTS else 0
+        conn.execute(
+            "UPDATE otp_codes SET attempts = ?, consumed = ? WHERE id = ?",
+            (next_attempts, consumed, row["id"]),
+        )
+        conn.commit()
+        remaining = max(0, OTP_MAX_ATTEMPTS - next_attempts)
+        if remaining == 0:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many incorrect OTP attempts. Please request a new OTP.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid OTP code. {remaining} attempt(s) remaining.",
+        )
+    conn.execute("UPDATE otp_codes SET consumed = 1 WHERE id = ?", (row["id"],))
+
+
+@router.post("/auth/register/send-otp")
+def send_register_otp(
+    payload: SendRegisterOtpRequest,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Send a real 6-digit email verification OTP before creating a student account."""
+    email = payload.email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid email address.")
+    phone_digits = re.sub(r"\D", "", payload.phone)
+    if not (10 <= len(phone_digits) <= 15):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit mobile number.")
+
+    ip = get_client_ip(request)
+    ip_key = f"otp:reg:ip:{ip}"
+    email_key = f"otp:reg:em:{email}"
+    check_rate_limit_db(
+        conn, ip_key, max_attempts=8, window_seconds=600,
+        detail="Too many OTP requests from this network. Please try again in 10 minutes.",
+    )
+    check_rate_limit_db(
+        conn, email_key, max_attempts=3, window_seconds=600,
+        detail="OTP already sent recently. Please check your inbox or wait 10 minutes.",
+    )
+
+    if conn.execute("SELECT id FROM users WHERE LOWER(email) = ?", (email,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists.")
+
+    code = _issue_otp(conn, email, "register")
+    delivered = send_otp_email(email, code, purpose="register", recipient_name=payload.name.strip())
+    record_rate_limit_hit_db(conn, ip_key, window_seconds=600)
+    record_rate_limit_hit_db(conn, email_key, window_seconds=600)
+
+    resp: dict = {"message": f"A 6-digit verification OTP has been sent to {email}. Check your inbox (and Spam folder)."}
+    if not delivered and not is_production() and os.environ.get("SM_ALLOW_DEV_OTP", "").lower() in ("true", "1", "yes"):
+        resp["dev_otp"] = code
+    return resp
+
+
 @router.post("/auth/register", status_code=status.HTTP_201_CREATED)
 def register_student(
     payload: RegisterRequest,
@@ -176,7 +311,7 @@ def register_student(
     response: Response,
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Register a new student account (admin controls restricted group assignments; optional initial batch request)."""
+    """Verify email OTP and register a new student account."""
     ip = get_client_ip(request)
     reg_key = f"reg:{ip}"
     check_rate_limit_db(
@@ -192,6 +327,8 @@ def register_student(
     existing = conn.execute("SELECT id FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists.")
+
+    _consume_and_verify_otp(conn, email, "register", payload.otp_code)
 
     now = utc_now_iso()
     cur = conn.execute(
@@ -212,14 +349,90 @@ def register_student(
             "role": "student",
             "group_ids": [],
         },
-        "message": "Student account created! Ask Admin to assign you to your batch group for batch-specific content.",
+        "message": "Email verified and student account created! Ask Admin to assign you to your batch group for batch-specific content.",
     }
+
+
+@router.post("/auth/forgot-password/send-otp")
+def send_forgot_password_otp(
+    payload: ForgotPasswordSendOtpRequest,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Send a password reset OTP email without revealing whether the account exists."""
+    email = payload.email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid email address.")
+
+    ip = get_client_ip(request)
+    ip_key = f"otp:rst:ip:{ip}"
+    email_key = f"otp:rst:em:{email}"
+    check_rate_limit_db(
+        conn, ip_key, max_attempts=10, window_seconds=600,
+        detail="Too many reset requests from this network. Please try again in 10 minutes.",
+    )
+    check_rate_limit_db(
+        conn, email_key, max_attempts=3, window_seconds=600,
+        detail="A reset OTP was already requested recently. Please check your inbox or wait 10 minutes.",
+    )
+    record_rate_limit_hit_db(conn, ip_key, window_seconds=600)
+    record_rate_limit_hit_db(conn, email_key, window_seconds=600)
+
+    generic_msg = "If an account exists for this email, a 6-digit password reset OTP has been sent. Check your inbox (and Spam folder)."
+    row = conn.execute("SELECT id, name, role, is_active FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
+    if not row or not row["is_active"]:
+        return {"message": generic_msg}
+    if payload.expected_role and row["role"] != payload.expected_role:
+        return {"message": generic_msg}
+
+    code = _issue_otp(conn, email, "reset_password")
+    delivered = send_otp_email(email, code, purpose="reset_password", recipient_name=row["name"])
+    resp: dict = {"message": generic_msg}
+    if not delivered and not is_production() and os.environ.get("SM_ALLOW_DEV_OTP", "").lower() in ("true", "1", "yes"):
+        resp["dev_otp"] = code
+    return resp
+
+
+@router.post("/auth/forgot-password/reset")
+def reset_password_with_otp(
+    payload: ForgotPasswordResetRequest,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Verify reset OTP, update password, and revoke all existing sessions."""
+    email = payload.email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid email address.")
+
+    _consume_and_verify_otp(conn, email, "reset_password", payload.otp_code)
+
+    row = conn.execute("SELECT id, role, is_active, token_version FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
+    if not row or not row["is_active"]:
+        conn.commit()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired OTP.")
+    if payload.expected_role and row["role"] != payload.expected_role:
+        conn.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Please use the matching portal to reset this account's password.",
+        )
+
+    next_tv = int(row["token_version"] or 1) + 1
+    conn.execute(
+        "UPDATE users SET password_hash = ?, token_version = ? WHERE id = ?",
+        (hash_password(payload.new_password), next_tv, row["id"]),
+    )
+    conn.commit()
+    clear_rate_limit_db(conn, f"login:acct:{email}")
+    return {"message": "Password reset successfully! Please sign in with your new password."}
 
 
 @router.get("/auth/config")
 def auth_config() -> dict:
     """Return environment flags for login UI behavior."""
-    return {"show_demo_hints": not is_production()}
+    return {
+        "show_demo_hints": not is_production(),
+        "email_otp_enabled": is_email_configured() or not is_production(),
+    }
 
 
 @router.post("/auth/login")

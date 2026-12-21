@@ -29,6 +29,7 @@ _TABLES_WITH_ID = {
     "courses",
     "mentors",
     "track_records",
+    "otp_codes",
 }
 
 
@@ -420,7 +421,19 @@ CREATE TABLE IF NOT EXISTS rate_limits (
     created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS otp_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK(purpose IN ('register', 'reset_password')),
+    code_hash TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,
+    consumed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_rate_limits_key_time ON rate_limits (key, created_at);
+CREATE INDEX IF NOT EXISTS idx_otp_codes_lookup ON otp_codes (LOWER(email), purpose, consumed);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_mock_payments_active_utr ON mock_payments (LOWER(utr_number)) WHERE status IN ('pending', 'approved');
 CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_active ON attempts (student_id, assessment_id) WHERE status = 'in_progress';
 """

@@ -39,9 +39,37 @@
           <input id="admin-password" type="password" required placeholder="Enter admin password" />
         </div>
         <button type="submit" class="btn btn-primary">Sign In to Admin Panel</button>
+        <div style="text-align:right;">
+          <button id="admin-forgot-link" type="button" style="background:none;border:none;color:var(--indigo);font-size:0.86rem;font-weight:600;cursor:pointer;padding:0;">Forgot Password?</button>
+        </div>
         <p id="admin-demo-hint" class="hidden" style="font-size:0.8rem;color:var(--muted);background:#f8fafc;padding:0.65rem;border-radius:8px;border:1px solid var(--border);">
           Default Admin: <strong>admin@studentmission.in</strong> / <strong>Admin@123</strong>
         </p>
+      </form>
+
+      <form id="admin-forgot-form" class="form-grid hidden">
+        <div id="adm-fp-step-1" class="form-grid">
+          <p style="font-size:0.88rem;color:var(--muted);">Enter your registered admin email to receive a 6-digit password reset OTP.</p>
+          <div class="field">
+            <label for="adm-fp-email">Admin Email *</label>
+            <input id="adm-fp-email" type="email" maxlength="120" required placeholder="admin@studentmission.in" />
+          </div>
+          <button id="adm-fp-send-btn" type="button" class="btn btn-primary">Send Reset OTP</button>
+        </div>
+        <div id="adm-fp-step-2" class="form-grid hidden">
+          <p id="adm-fp-notice" style="font-size:0.86rem;color:var(--indigo);background:var(--indigo-soft);padding:0.7rem;border-radius:8px;"></p>
+          <div class="field">
+            <label for="adm-fp-otp">6-Digit Reset OTP *</label>
+            <input id="adm-fp-otp" type="text" inputmode="numeric" pattern="\d{6}" maxlength="6" placeholder="Enter 6-digit OTP" />
+          </div>
+          <div class="field">
+            <label for="adm-fp-new-pwd">New Password (min 8 chars) *</label>
+            <input id="adm-fp-new-pwd" type="password" minlength="8" maxlength="100" placeholder="Enter new strong password" />
+          </div>
+          <button id="adm-fp-reset-btn" type="submit" class="btn btn-amber">Reset Admin Password</button>
+          <button id="adm-fp-resend-btn" type="button" class="btn btn-outline btn-sm">Resend OTP</button>
+        </div>
+        <button id="adm-fp-back-btn" type="button" class="btn btn-outline btn-sm">&larr; Back to Admin Sign In</button>
       </form>
     </div>
   </div>

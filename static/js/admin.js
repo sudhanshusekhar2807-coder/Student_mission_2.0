@@ -826,6 +826,107 @@ async function init() {
     showAuth(true);
   });
 
+  // Admin Forgot Password OTP flow
+  const adminLoginForm = document.getElementById("admin-login-form");
+  const adminForgotForm = document.getElementById("admin-forgot-form");
+  const admFpStep1 = document.getElementById("adm-fp-step-1");
+  const admFpStep2 = document.getElementById("adm-fp-step-2");
+
+  const startAdmCooldown = (btn, seconds = 60) => {
+    if (!btn) return;
+    let left = seconds;
+    btn.disabled = true;
+    btn.textContent = `Resend OTP (${left}s)`;
+    const iv = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearInterval(iv);
+        btn.disabled = false;
+        btn.textContent = "Resend OTP";
+      } else {
+        btn.textContent = `Resend OTP (${left}s)`;
+      }
+    }, 1000);
+  };
+
+  document.getElementById("admin-forgot-link").addEventListener("click", () => {
+    adminLoginForm.classList.add("hidden");
+    adminForgotForm.classList.remove("hidden");
+    admFpStep1.classList.remove("hidden");
+    admFpStep2.classList.add("hidden");
+    document.getElementById("adm-fp-email").value = document.getElementById("admin-email").value.trim();
+  });
+  document.getElementById("adm-fp-back-btn").addEventListener("click", () => {
+    adminForgotForm.classList.add("hidden");
+    adminLoginForm.classList.remove("hidden");
+  });
+
+  const sendAdminForgotOtp = async (triggerBtn) => {
+    const email = document.getElementById("adm-fp-email").value.trim();
+    if (!email) {
+      showToast("Enter your admin email address.", "error");
+      return;
+    }
+    const prevText = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "Sending OTP...";
+    }
+    try {
+      const res = await apiFetch("/api/auth/forgot-password/send-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, expected_role: "admin" }),
+      });
+      document.getElementById("adm-fp-notice").textContent = res.message;
+      admFpStep1.classList.add("hidden");
+      admFpStep2.classList.remove("hidden");
+      document.getElementById("adm-fp-otp").focus();
+      startAdmCooldown(document.getElementById("adm-fp-resend-btn"), 60);
+      showToast("Reset OTP requested!", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = prevText;
+      }
+    }
+  };
+
+  document.getElementById("adm-fp-send-btn").addEventListener("click", (e) => sendAdminForgotOtp(e.currentTarget));
+  document.getElementById("adm-fp-resend-btn").addEventListener("click", (e) => sendAdminForgotOtp(e.currentTarget));
+
+  adminForgotForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = document.getElementById("adm-fp-email").value.trim();
+    const otp_code = document.getElementById("adm-fp-otp").value.trim();
+    const new_password = document.getElementById("adm-fp-new-pwd").value;
+    if (!/^\d{6}$/.test(otp_code) || new_password.length < 8) {
+      showToast("Enter the 6-digit OTP and a new password (min 8 chars).", "error");
+      return;
+    }
+    const btn = document.getElementById("adm-fp-reset-btn");
+    btn.disabled = true;
+    btn.textContent = "Resetting...";
+    try {
+      const res = await apiFetch("/api/auth/forgot-password/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, otp_code, new_password, expected_role: "admin" }),
+      });
+      showToast(res.message, "success");
+      adminForgotForm.reset();
+      adminForgotForm.classList.add("hidden");
+      adminLoginForm.classList.remove("hidden");
+      document.getElementById("admin-email").value = email;
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Reset Admin Password";
+    }
+  });
+
   document.getElementById("batch-cancel-edit").addEventListener("click", resetBatchForm);
 
   document.getElementById("batch-form").addEventListener("submit", async (e) => {

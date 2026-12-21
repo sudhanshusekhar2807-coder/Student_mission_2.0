@@ -155,6 +155,18 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(computed, expected_digest)
 
 
+def hash_otp_code(email: str, purpose: str, otp_code: str) -> str:
+    """Compute a keyed HMAC-SHA256 digest of an OTP bound to email and purpose."""
+    msg = f"{email.strip().lower()}:{purpose}:{otp_code.strip()}".encode("utf-8")
+    return hmac.new(_get_secret_key().encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def verify_otp_code(email: str, purpose: str, otp_code: str, stored_hash: str) -> bool:
+    """Constant-time verification of a submitted OTP against its stored HMAC digest."""
+    expected = hash_otp_code(email, purpose, otp_code)
+    return hmac.compare_digest(expected, stored_hash)
+
+
 def create_session_token(user_id: int, role: str, token_version: int = 1) -> str:
     """Serialize user id, role, and token version into a signed token."""
     return _get_serializer().dumps({"uid": user_id, "role": role, "tv": int(token_version)})

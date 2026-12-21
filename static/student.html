@@ -41,31 +41,74 @@
           <input id="login-password" type="password" required placeholder="Enter password" />
         </div>
         <button type="submit" class="btn btn-primary">Sign In to Portal</button>
+        <div style="text-align:right;">
+          <button id="student-forgot-link" type="button" style="background:none;border:none;color:var(--indigo);font-size:0.86rem;font-weight:600;cursor:pointer;padding:0;">Forgot Password?</button>
+        </div>
         <p id="student-demo-hint" class="hidden" style="font-size:0.8rem;color:var(--muted);background:#f8fafc;padding:0.65rem;border-radius:8px;border:1px solid var(--border);">
           Demo Student: <strong>student@studentmission.in</strong> / <strong>Student@123</strong>
         </p>
       </form>
 
       <form id="register-form" class="form-grid hidden">
-        <div class="field">
-          <label for="reg-name">Full Name *</label>
-          <input id="reg-name" minlength="2" maxlength="100" required placeholder="Your full name" />
-        </div>
-        <div class="form-row-2">
+        <div id="reg-step-1" class="form-grid">
           <div class="field">
-            <label for="reg-email">Email *</label>
-            <input id="reg-email" type="email" maxlength="120" required placeholder="you@example.com" />
+            <label for="reg-name">Full Name *</label>
+            <input id="reg-name" minlength="2" maxlength="100" required placeholder="Your full name" />
+          </div>
+          <div class="form-row-2">
+            <div class="field">
+              <label for="reg-email">Email * (OTP will be sent here)</label>
+              <input id="reg-email" type="email" maxlength="120" required placeholder="you@example.com" />
+            </div>
+            <div class="field">
+              <label for="reg-phone">Phone *</label>
+              <input id="reg-phone" type="tel" minlength="10" maxlength="20" required placeholder="10-digit mobile" />
+            </div>
           </div>
           <div class="field">
-            <label for="reg-phone">Phone *</label>
-            <input id="reg-phone" type="tel" minlength="8" maxlength="20" required placeholder="10-digit mobile" />
+            <label for="reg-password">Password (min 8 chars) *</label>
+            <input id="reg-password" type="password" minlength="8" maxlength="100" required />
+          </div>
+          <button id="reg-send-otp-btn" type="button" class="btn btn-amber">Send Verification OTP</button>
+        </div>
+
+        <div id="reg-step-2" class="form-grid hidden">
+          <p id="reg-otp-notice" style="font-size:0.86rem;color:var(--indigo);background:var(--indigo-soft);padding:0.7rem;border-radius:8px;"></p>
+          <div class="field">
+            <label for="reg-otp-code">6-Digit Email OTP *</label>
+            <input id="reg-otp-code" type="text" inputmode="numeric" pattern="\d{6}" maxlength="6" placeholder="Enter 6-digit OTP" />
+          </div>
+          <button id="reg-submit-btn" type="submit" class="btn btn-primary">Verify &amp; Create Account</button>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+            <button id="reg-edit-details-btn" type="button" class="btn btn-outline btn-sm">&larr; Edit Details</button>
+            <button id="reg-resend-otp-btn" type="button" class="btn btn-outline btn-sm">Resend OTP</button>
           </div>
         </div>
-        <div class="field">
-          <label for="reg-password">Password (min 8 chars) *</label>
-          <input id="reg-password" type="password" minlength="8" maxlength="100" required />
+      </form>
+
+      <form id="student-forgot-form" class="form-grid hidden">
+        <div id="stu-fp-step-1" class="form-grid">
+          <p style="font-size:0.88rem;color:var(--muted);">Enter your registered student email to receive a 6-digit password reset OTP.</p>
+          <div class="field">
+            <label for="stu-fp-email">Registered Email *</label>
+            <input id="stu-fp-email" type="email" maxlength="120" required placeholder="you@example.com" />
+          </div>
+          <button id="stu-fp-send-btn" type="button" class="btn btn-primary">Send Reset OTP</button>
         </div>
-        <button id="reg-submit-btn" type="submit" class="btn btn-amber">Create Student Account</button>
+        <div id="stu-fp-step-2" class="form-grid hidden">
+          <p id="stu-fp-notice" style="font-size:0.86rem;color:var(--indigo);background:var(--indigo-soft);padding:0.7rem;border-radius:8px;"></p>
+          <div class="field">
+            <label for="stu-fp-otp">6-Digit Reset OTP *</label>
+            <input id="stu-fp-otp" type="text" inputmode="numeric" pattern="\d{6}" maxlength="6" placeholder="Enter 6-digit OTP" />
+          </div>
+          <div class="field">
+            <label for="stu-fp-new-pwd">New Password (min 8 chars) *</label>
+            <input id="stu-fp-new-pwd" type="password" minlength="8" maxlength="100" placeholder="Enter new password" />
+          </div>
+          <button id="stu-fp-reset-btn" type="submit" class="btn btn-amber">Reset Password</button>
+          <button id="stu-fp-resend-btn" type="button" class="btn btn-outline btn-sm">Resend OTP</button>
+        </div>
+        <button id="stu-fp-back-btn" type="button" class="btn btn-outline btn-sm">&larr; Back to Login</button>
       </form>
     </div>
   </div>

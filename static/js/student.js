@@ -473,17 +473,55 @@ async function init() {
   // Auth tabs
   const loginForm = document.getElementById("login-form");
   const regForm = document.getElementById("register-form");
+  const forgotForm = document.getElementById("student-forgot-form");
+  const regStep1 = document.getElementById("reg-step-1");
+  const regStep2 = document.getElementById("reg-step-2");
+  const fpStep1 = document.getElementById("stu-fp-step-1");
+  const fpStep2 = document.getElementById("stu-fp-step-2");
+
+  const startResendCooldown = (btn, seconds = 60) => {
+    if (!btn) return;
+    let left = seconds;
+    btn.disabled = true;
+    btn.textContent = `Resend OTP (${left}s)`;
+    const iv = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearInterval(iv);
+        btn.disabled = false;
+        btn.textContent = "Resend OTP";
+      } else {
+        btn.textContent = `Resend OTP (${left}s)`;
+      }
+    }, 1000);
+  };
+
   document.getElementById("auth-tab-login").addEventListener("click", () => {
     document.getElementById("auth-tab-login").classList.add("active");
     document.getElementById("auth-tab-register").classList.remove("active");
     loginForm.classList.remove("hidden");
     regForm.classList.add("hidden");
+    forgotForm.classList.add("hidden");
   });
   document.getElementById("auth-tab-register").addEventListener("click", () => {
     document.getElementById("auth-tab-register").classList.add("active");
     document.getElementById("auth-tab-login").classList.remove("active");
     regForm.classList.remove("hidden");
     loginForm.classList.add("hidden");
+    forgotForm.classList.add("hidden");
+  });
+
+  document.getElementById("student-forgot-link").addEventListener("click", () => {
+    loginForm.classList.add("hidden");
+    regForm.classList.add("hidden");
+    forgotForm.classList.remove("hidden");
+    fpStep1.classList.remove("hidden");
+    fpStep2.classList.add("hidden");
+    document.getElementById("stu-fp-email").value = document.getElementById("login-email").value.trim();
+  });
+  document.getElementById("stu-fp-back-btn").addEventListener("click", () => {
+    forgotForm.classList.add("hidden");
+    loginForm.classList.remove("hidden");
   });
 
   // Portal nav
@@ -554,13 +592,63 @@ async function init() {
     }
   });
 
+  const sendRegOtp = async (triggerBtn) => {
+    const name = document.getElementById("reg-name").value.trim();
+    const email = document.getElementById("reg-email").value.trim();
+    const phone = document.getElementById("reg-phone").value.trim();
+    const password = document.getElementById("reg-password").value;
+    if (name.length < 2 || !email || phone.replace(/\D/g, "").length < 10 || password.length < 8) {
+      showToast("Fill name, valid email, 10-digit phone, and password (min 8 chars) first.", "error");
+      return;
+    }
+    const prevText = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "Sending OTP...";
+    }
+    try {
+      const res = await apiFetch("/api/auth/register/send-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email, phone, password }),
+      });
+      document.getElementById("reg-otp-notice").textContent = res.message;
+      regStep1.classList.add("hidden");
+      regStep2.classList.remove("hidden");
+      document.getElementById("reg-otp-code").focus();
+      startResendCooldown(document.getElementById("reg-resend-otp-btn"), 60);
+      showToast("OTP sent to your email!", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = prevText;
+      }
+    }
+  };
+
+  document.getElementById("reg-send-otp-btn").addEventListener("click", (e) => sendRegOtp(e.currentTarget));
+  document.getElementById("reg-resend-otp-btn").addEventListener("click", (e) => sendRegOtp(e.currentTarget));
+  document.getElementById("reg-edit-details-btn").addEventListener("click", () => {
+    regStep2.classList.add("hidden");
+    regStep1.classList.remove("hidden");
+    const sendBtn = document.getElementById("reg-send-otp-btn");
+    sendBtn.disabled = false;
+    sendBtn.textContent = "Send Verification OTP";
+  });
+
   regForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const submitBtn = document.getElementById("reg-submit-btn") || regForm.querySelector('button[type="submit"]');
+    const otp_code = document.getElementById("reg-otp-code").value.trim();
+    if (!/^\d{6}$/.test(otp_code)) {
+      showToast("Enter the 6-digit OTP sent to your email.", "error");
+      return;
+    }
+    const submitBtn = document.getElementById("reg-submit-btn");
     const originalText = submitBtn ? submitBtn.textContent : "";
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = "Creating account...";
+      submitBtn.textContent = "Verifying...";
     }
     try {
       const res = await apiFetch("/api/auth/register", {
@@ -571,6 +659,7 @@ async function init() {
           email: document.getElementById("reg-email").value.trim(),
           phone: document.getElementById("reg-phone").value.trim(),
           password: document.getElementById("reg-password").value,
+          otp_code,
         }),
       });
       showToast(res.message, "success");
@@ -583,6 +672,72 @@ async function init() {
         submitBtn.disabled = false;
         submitBtn.textContent = originalText;
       }
+    }
+  });
+
+  const sendStudentForgotOtp = async (triggerBtn) => {
+    const email = document.getElementById("stu-fp-email").value.trim();
+    if (!email) {
+      showToast("Enter your registered email address.", "error");
+      return;
+    }
+    const prevText = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "Sending OTP...";
+    }
+    try {
+      const res = await apiFetch("/api/auth/forgot-password/send-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, expected_role: "student" }),
+      });
+      document.getElementById("stu-fp-notice").textContent = res.message;
+      fpStep1.classList.add("hidden");
+      fpStep2.classList.remove("hidden");
+      document.getElementById("stu-fp-otp").focus();
+      startResendCooldown(document.getElementById("stu-fp-resend-btn"), 60);
+      showToast("Reset OTP requested!", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = prevText;
+      }
+    }
+  };
+
+  document.getElementById("stu-fp-send-btn").addEventListener("click", (e) => sendStudentForgotOtp(e.currentTarget));
+  document.getElementById("stu-fp-resend-btn").addEventListener("click", (e) => sendStudentForgotOtp(e.currentTarget));
+
+  forgotForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = document.getElementById("stu-fp-email").value.trim();
+    const otp_code = document.getElementById("stu-fp-otp").value.trim();
+    const new_password = document.getElementById("stu-fp-new-pwd").value;
+    if (!/^\d{6}$/.test(otp_code) || new_password.length < 8) {
+      showToast("Enter the 6-digit OTP and a new password (min 8 chars).", "error");
+      return;
+    }
+    const btn = document.getElementById("stu-fp-reset-btn");
+    btn.disabled = true;
+    btn.textContent = "Resetting...";
+    try {
+      const res = await apiFetch("/api/auth/forgot-password/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, otp_code, new_password, expected_role: "student" }),
+      });
+      showToast(res.message, "success");
+      forgotForm.reset();
+      forgotForm.classList.add("hidden");
+      loginForm.classList.remove("hidden");
+      document.getElementById("login-email").value = email;
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Reset Password";
     }
   });
 
