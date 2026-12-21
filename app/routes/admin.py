@@ -1,0 +1,1080 @@
+"""Admin Panel endpoints: groups, students, targeted notices/materials, quizzes, paid mock tests, and payment approvals."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import sqlite3
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from pydantic import BaseModel, Field
+
+from app.database import get_db, utc_now_iso
+from app.deps import (
+    ALLOWED_IMAGE_EXTS,
+    ALLOWED_MATERIAL_EXTS,
+    MAX_UPLOAD_BYTES,
+    require_admin,
+    save_upload_file,
+    serve_stored_file,
+    validate_external_url,
+)
+
+router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin)])
+
+
+class GroupCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    description: str = Field(default="", max_length=300)
+
+
+class BatchCourseInput(BaseModel):
+    title: str = Field(..., min_length=2, max_length=150)
+    category: str = Field(..., min_length=2, max_length=60)
+    target_audience: str = Field(..., min_length=2, max_length=120)
+    duration: str = Field(..., min_length=2, max_length=100)
+    mode: str = Field(..., min_length=2, max_length=60)
+    timing: str = Field(..., min_length=2, max_length=120)
+    highlights: list[str] = Field(default_factory=list)
+    badge: str = Field(default="", max_length=50)
+    is_active: bool = True
+    create_student_group: bool = False
+
+
+class StudentGroupsUpdate(BaseModel):
+    group_ids: list[int]
+
+
+class StudentStatusUpdate(BaseModel):
+    is_active: bool
+
+
+class NoticeCreate(BaseModel):
+    title: str = Field(..., min_length=2, max_length=150)
+    body: str = Field(..., min_length=2, max_length=3000)
+    priority: str = Field(default="normal")
+    target_all: bool = True
+    group_ids: list[int] = Field(default_factory=list)
+
+
+class QuestionInput(BaseModel):
+    question_text: str = Field(..., min_length=2, max_length=2000)
+    option_a: str = Field(..., min_length=1, max_length=500)
+    option_b: str = Field(..., min_length=1, max_length=500)
+    option_c: str = Field(..., min_length=1, max_length=500)
+    option_d: str = Field(..., min_length=1, max_length=500)
+    correct_option: str = Field(..., pattern="^[AaBbCcDd]$")
+    marks: float = Field(default=1.0, gt=0)
+    explanation: str = Field(default="", max_length=1000)
+
+
+class BulkQuestionsInput(BaseModel):
+    questions: list[QuestionInput]
+
+
+class PaymentReviewInput(BaseModel):
+    action: str = Field(..., pattern="^(approve|reject)$")
+    admin_note: str = Field(default="", max_length=500)
+
+
+class SiteSettingsUpdate(BaseModel):
+    institute_name: str = Field(..., min_length=2, max_length=120)
+    tagline: str = Field(..., min_length=2, max_length=250)
+    announcement_text: str = Field(default="", max_length=300)
+    phone: str = Field(..., min_length=6, max_length=40)
+    whatsapp: str = Field(..., min_length=8, max_length=30)
+    email: str = Field(..., min_length=5, max_length=120)
+    address: str = Field(..., min_length=4, max_length=250)
+    timings: str = Field(..., min_length=3, max_length=120)
+
+
+class MentorInput(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    role_badge: str = Field(..., min_length=2, max_length=120)
+    qualification: str = Field(..., min_length=2, max_length=160)
+    bio: str = Field(..., min_length=2, max_length=600)
+    is_active: bool = True
+
+
+class TrackRecordInput(BaseModel):
+    badge: str = Field(..., min_length=2, max_length=100)
+    title_name: str = Field(..., min_length=2, max_length=120)
+    description: str = Field(..., min_length=2, max_length=600)
+    is_active: bool = True
+
+
+def _parse_group_ids(raw: str) -> list[int]:
+    if not raw or not raw.strip():
+        return []
+    raw = raw.strip()
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [int(x) for x in parsed]
+    except Exception:
+        pass
+    return [int(part.strip()) for part in raw.split(",") if part.strip().isdigit()]
+
+
+def _sync_target_groups(
+    conn: sqlite3.Connection,
+    link_table: str,
+    fk_col: str,
+    item_id: int,
+    target_all: bool,
+    group_ids: list[int],
+) -> None:
+    conn.execute(f"DELETE FROM {link_table} WHERE {fk_col} = ?", (item_id,))
+    if target_all:
+        return
+    clean_ids = sorted(set(group_ids))
+    if not clean_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Select at least one group when not targeting All Students.",
+        )
+    placeholders = ",".join("?" for _ in clean_ids)
+    valid_count = conn.execute(f"SELECT COUNT(*) FROM groups WHERE id IN ({placeholders})", clean_ids).fetchone()[0]
+    if valid_count != len(clean_ids):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="One or more selected groups do not exist.")
+    for gid in clean_ids:
+        conn.execute(f"INSERT INTO {link_table} ({fk_col}, group_id) VALUES (?, ?)", (item_id, gid))
+
+
+def _fetch_group_map(conn: sqlite3.Connection, link_table: str, fk_col: str) -> dict[int, list[dict]]:
+    rows = conn.execute(
+        f"""SELECT lg.{fk_col} AS item_id, g.id, g.name
+            FROM {link_table} lg
+            JOIN groups g ON g.id = lg.group_id
+            ORDER BY g.id ASC"""
+    ).fetchall()
+    mapping: dict[int, list[dict]] = {}
+    for r in rows:
+        mapping.setdefault(int(r["item_id"]), []).append({"id": int(r["id"]), "name": r["name"]})
+    return mapping
+
+
+@router.get("/dashboard")
+def admin_dashboard(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Return high-level metrics for Admin dashboard."""
+    return {
+        "students": conn.execute("SELECT COUNT(*) FROM users WHERE role = 'student'").fetchone()[0],
+        "groups": conn.execute("SELECT COUNT(*) FROM groups").fetchone()[0],
+        "batches": conn.execute("SELECT COUNT(*) FROM courses WHERE is_active = 1").fetchone()[0],
+        "notices": conn.execute("SELECT COUNT(*) FROM notices").fetchone()[0],
+        "materials": conn.execute("SELECT COUNT(*) FROM materials").fetchone()[0],
+        "quizzes": conn.execute("SELECT COUNT(*) FROM assessments WHERE type = 'quiz'").fetchone()[0],
+        "mock_tests": conn.execute("SELECT COUNT(*) FROM assessments WHERE type = 'mock_test'").fetchone()[0],
+        "pending_payments": conn.execute("SELECT COUNT(*) FROM mock_payments WHERE status = 'pending'").fetchone()[0],
+        "enquiries": conn.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0],
+    }
+
+
+def _serialize_batch(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    try:
+        item["highlights"] = json.loads(item["highlights"])
+    except Exception:
+        item["highlights"] = []
+    return item
+
+
+@router.get("/batches")
+def list_batches(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List all coaching batches (courses) with timings and visibility state."""
+    rows = conn.execute("SELECT * FROM courses ORDER BY id ASC").fetchall()
+    return {"batches": [_serialize_batch(r) for r in rows]}
+
+
+@router.post("/batches", status_code=status.HTTP_201_CREATED)
+def create_batch(payload: BatchCourseInput, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Create a new coaching batch with timing, mode, duration, and highlights."""
+    clean_highlights = [h.strip() for h in payload.highlights if h.strip()]
+    cur = conn.execute(
+        """INSERT INTO courses
+           (title, category, target_audience, duration, mode, timing, highlights, badge, is_active)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            payload.title.strip(),
+            payload.category.strip(),
+            payload.target_audience.strip(),
+            payload.duration.strip(),
+            payload.mode.strip(),
+            payload.timing.strip(),
+            json.dumps(clean_highlights),
+            payload.badge.strip(),
+            1 if payload.is_active else 0,
+        ),
+    )
+    if payload.create_student_group:
+        grp_name = payload.title.strip()
+        if not conn.execute("SELECT id FROM groups WHERE LOWER(name) = LOWER(?)", (grp_name,)).fetchone():
+            conn.execute(
+                "INSERT INTO groups (name, description, created_at) VALUES (?, ?, ?)",
+                (grp_name, f"{payload.target_audience.strip()} ({payload.timing.strip()})", utc_now_iso()),
+            )
+    conn.commit()
+    row = conn.execute("SELECT * FROM courses WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {"batch": _serialize_batch(row), "message": "New batch added!"}
+
+
+@router.put("/batches/{batch_id}")
+def update_batch(batch_id: int, payload: BatchCourseInput, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Edit an existing coaching batch, its timing, mode, duration, highlights, or active state."""
+    if not conn.execute("SELECT id FROM courses WHERE id = ?", (batch_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Batch not found.")
+    clean_highlights = [h.strip() for h in payload.highlights if h.strip()]
+    conn.execute(
+        """UPDATE courses
+           SET title = ?, category = ?, target_audience = ?, duration = ?, mode = ?,
+               timing = ?, highlights = ?, badge = ?, is_active = ?
+           WHERE id = ?""",
+        (
+            payload.title.strip(),
+            payload.category.strip(),
+            payload.target_audience.strip(),
+            payload.duration.strip(),
+            payload.mode.strip(),
+            payload.timing.strip(),
+            json.dumps(clean_highlights),
+            payload.badge.strip(),
+            1 if payload.is_active else 0,
+            batch_id,
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM courses WHERE id = ?", (batch_id,)).fetchone()
+    return {"batch": _serialize_batch(row), "message": "Batch updated!"}
+
+
+@router.delete("/batches/{batch_id}")
+def delete_batch(batch_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Delete a coaching batch."""
+    cur = conn.execute("DELETE FROM courses WHERE id = ?", (batch_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Batch not found.")
+    return {"message": "Batch deleted."}
+
+
+@router.get("/groups")
+def list_groups(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List all student groups with member counts."""
+    rows = conn.execute(
+        """SELECT g.id, g.name, g.description, g.created_at,
+                  COUNT(sg.student_id) AS student_count
+           FROM groups g
+           LEFT JOIN student_groups sg ON sg.group_id = g.id
+           GROUP BY g.id, g.name, g.description, g.created_at
+           ORDER BY g.id ASC"""
+    ).fetchall()
+    return {"groups": [dict(r) for r in rows]}
+
+
+@router.post("/groups", status_code=status.HTTP_201_CREATED)
+def create_group(payload: GroupCreate, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Create a new student batch/group."""
+    name = payload.name.strip()
+    if conn.execute("SELECT id FROM groups WHERE LOWER(name) = LOWER(?)", (name,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Group name already exists.")
+    cur = conn.execute(
+        "INSERT INTO groups (name, description, created_at) VALUES (?, ?, ?)",
+        (name, payload.description.strip(), utc_now_iso()),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM groups WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {"group": dict(row)}
+
+
+@router.put("/groups/{group_id}")
+def update_group(group_id: int, payload: GroupCreate, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Edit an existing student group's name and description."""
+    if not conn.execute("SELECT id FROM groups WHERE id = ?", (group_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Group not found.")
+    name = payload.name.strip()
+    dup = conn.execute("SELECT id FROM groups WHERE LOWER(name) = LOWER(?) AND id != ?", (name, group_id)).fetchone()
+    if dup:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Another group already uses that name.")
+    conn.execute(
+        "UPDATE groups SET name = ?, description = ? WHERE id = ?",
+        (name, payload.description.strip(), group_id),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM groups WHERE id = ?", (group_id,)).fetchone()
+    return {"group": dict(row), "message": "Group updated!"}
+
+
+@router.delete("/groups/{group_id}")
+def delete_group(group_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Delete a group."""
+    cur = conn.execute("DELETE FROM groups WHERE id = ?", (group_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Group not found.")
+    return {"message": "Group deleted."}
+
+
+@router.get("/students")
+def list_students(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List all registered students and their assigned groups."""
+    rows = conn.execute(
+        "SELECT id, name, email, phone, is_active, created_at FROM users WHERE role = 'student' ORDER BY id DESC"
+    ).fetchall()
+    group_map = _fetch_group_map(conn, "student_groups", "student_id")
+    students = []
+    for r in rows:
+        item = dict(r)
+        item["groups"] = group_map.get(int(r["id"]), [])
+        students.append(item)
+    return {"students": students}
+
+
+@router.put("/students/{student_id}/groups")
+def assign_student_groups(
+    student_id: int,
+    payload: StudentGroupsUpdate,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Replace a student's assigned groups."""
+    student = conn.execute("SELECT id FROM users WHERE id = ? AND role = 'student'", (student_id,)).fetchone()
+    if not student:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    clean_ids = sorted(set(payload.group_ids))
+    if clean_ids:
+        placeholders = ",".join("?" for _ in clean_ids)
+        count = conn.execute(f"SELECT COUNT(*) FROM groups WHERE id IN ({placeholders})", clean_ids).fetchone()[0]
+        if count != len(clean_ids):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid group id provided.")
+    conn.execute("DELETE FROM student_groups WHERE student_id = ?", (student_id,))
+    for gid in clean_ids:
+        conn.execute("INSERT INTO student_groups (student_id, group_id) VALUES (?, ?)", (student_id, gid))
+    conn.commit()
+    return {"message": "Student groups updated."}
+
+
+@router.patch("/students/{student_id}/status")
+def update_student_status(
+    student_id: int,
+    payload: StudentStatusUpdate,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Activate or deactivate a student account."""
+    cur = conn.execute(
+        "UPDATE users SET is_active = ? WHERE id = ? AND role = 'student'",
+        (1 if payload.is_active else 0, student_id),
+    )
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    return {"message": "Student status updated."}
+
+
+@router.get("/notices")
+def list_notices(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List all published notices with target group names."""
+    rows = conn.execute("SELECT * FROM notices ORDER BY id DESC").fetchall()
+    group_map = _fetch_group_map(conn, "notice_groups", "notice_id")
+    notices = []
+    for r in rows:
+        item = dict(r)
+        item["groups"] = group_map.get(int(r["id"]), [])
+        notices.append(item)
+    return {"notices": notices}
+
+
+@router.post("/notices", status_code=status.HTTP_201_CREATED)
+def create_notice(
+    payload: NoticeCreate,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Publish a notice to All Students or specific groups."""
+    priority = payload.priority if payload.priority in ("normal", "urgent") else "normal"
+    cur = conn.execute(
+        "INSERT INTO notices (title, body, priority, target_all, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (payload.title.strip(), payload.body.strip(), priority, 1 if payload.target_all else 0, admin["id"], utc_now_iso()),
+    )
+    notice_id = cur.lastrowid
+    _sync_target_groups(conn, "notice_groups", "notice_id", notice_id, payload.target_all, payload.group_ids)
+    conn.commit()
+    return {"id": notice_id, "message": "Notice published."}
+
+
+@router.delete("/notices/{notice_id}")
+def delete_notice(notice_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Delete a notice."""
+    cur = conn.execute("DELETE FROM notices WHERE id = ?", (notice_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notice not found.")
+    return {"message": "Notice deleted."}
+
+
+@router.get("/materials")
+def list_materials(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List all study materials with target group names."""
+    rows = conn.execute("SELECT * FROM materials ORDER BY id DESC").fetchall()
+    group_map = _fetch_group_map(conn, "material_groups", "material_id")
+    materials = []
+    for r in rows:
+        item = dict(r)
+        item["groups"] = group_map.get(int(r["id"]), [])
+        materials.append(item)
+    return {"materials": materials}
+
+
+@router.post("/materials", status_code=status.HTTP_201_CREATED)
+async def create_material(
+    title: str = Form(...),
+    subject: str = Form(...),
+    description: str = Form(""),
+    target_all: bool = Form(True),
+    group_ids: str = Form(""),
+    external_url: str = Form(""),
+    file: Optional[UploadFile] = File(default=None),
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Publish study material (file upload and/or link) to All Students or specific groups."""
+    safe_external_url = validate_external_url(external_url)
+    parsed_groups = _parse_group_ids(group_ids)
+    if not target_all:
+        clean_ids = sorted(set(parsed_groups))
+        if not clean_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Select at least one group when not targeting All Students.",
+            )
+        placeholders = ",".join("?" for _ in clean_ids)
+        valid_count = conn.execute(f"SELECT COUNT(*) FROM groups WHERE id IN ({placeholders})", clean_ids).fetchone()[0]
+        if valid_count != len(clean_ids):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="One or more selected groups do not exist.")
+
+    file_path = ""
+    original_filename = ""
+    if file and file.filename:
+        file_path, original_filename = await save_upload_file(file, "materials", ALLOWED_MATERIAL_EXTS)
+    elif not safe_external_url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide either a study material file or an external resource URL.",
+        )
+
+    cur = conn.execute(
+        """INSERT INTO materials
+           (title, subject, description, file_path, original_filename, external_url, target_all, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            title.strip(),
+            subject.strip(),
+            description.strip(),
+            file_path,
+            original_filename,
+            safe_external_url,
+            1 if target_all else 0,
+            admin["id"],
+            utc_now_iso(),
+        ),
+    )
+    material_id = cur.lastrowid
+    _sync_target_groups(conn, "material_groups", "material_id", material_id, target_all, parsed_groups)
+    conn.commit()
+    return {"id": material_id, "message": "Study material published."}
+
+
+@router.get("/materials/{material_id}/file")
+def download_material_admin(material_id: int, conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    """Download study material file as Admin."""
+    row = conn.execute("SELECT file_path, original_filename FROM materials WHERE id = ?", (material_id,)).fetchone()
+    if not row or not row["file_path"]:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Material file not found.")
+    return serve_stored_file(row["file_path"], download_filename=row["original_filename"] or "material")
+
+
+@router.delete("/materials/{material_id}")
+def delete_material(material_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Delete a study material."""
+    cur = conn.execute("DELETE FROM materials WHERE id = ?", (material_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Material not found.")
+    return {"message": "Material deleted."}
+
+
+def _insert_questions(conn: sqlite3.Connection, assessment_id: int, questions: list[QuestionInput]) -> int:
+    max_order_row = conn.execute(
+        "SELECT COALESCE(MAX(sort_order), 0) FROM questions WHERE assessment_id = ?", (assessment_id,)
+    ).fetchone()
+    next_order = int(max_order_row[0]) + 1
+    for q in questions:
+        conn.execute(
+            """INSERT INTO questions
+               (assessment_id, question_text, option_a, option_b, option_c, option_d, correct_option, marks, explanation, sort_order)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                assessment_id,
+                q.question_text.strip(),
+                q.option_a.strip(),
+                q.option_b.strip(),
+                q.option_c.strip(),
+                q.option_d.strip(),
+                q.correct_option.upper(),
+                float(q.marks),
+                q.explanation.strip(),
+                next_order,
+            ),
+        )
+        next_order += 1
+    return len(questions)
+
+
+@router.get("/assessments")
+def list_assessments(type: Optional[str] = None, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List all quizzes and paid mock tests with counts and target groups."""
+    where = ""
+    params: tuple = ()
+    if type in ("quiz", "mock_test"):
+        where = "WHERE a.type = ?"
+        params = (type,)
+
+    rows = conn.execute(
+        f"""SELECT a.*,
+                   (SELECT COUNT(*) FROM questions q WHERE q.assessment_id = a.id) AS question_count,
+                   (SELECT COUNT(*) FROM attempts atp WHERE atp.assessment_id = a.id AND atp.status != 'in_progress') AS attempt_count,
+                   (SELECT COUNT(*) FROM mock_payments mp WHERE mp.assessment_id = a.id AND mp.status = 'pending') AS pending_payments
+            FROM assessments a
+            {where}
+            ORDER BY a.id DESC""",
+        params,
+    ).fetchall()
+    group_map = _fetch_group_map(conn, "assessment_groups", "assessment_id")
+    items = []
+    for r in rows:
+        item = dict(r)
+        item["groups"] = group_map.get(int(r["id"]), [])
+        item["has_qr"] = bool(r["qr_image_path"])
+        items.append(item)
+    return {"assessments": items}
+
+
+@router.get("/assessments/{assessment_id}")
+def get_assessment_detail(assessment_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Return full assessment metadata and questions for editing."""
+    row = conn.execute("SELECT * FROM assessments WHERE id = ?", (assessment_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found.")
+    questions = [
+        dict(q)
+        for q in conn.execute(
+            "SELECT * FROM questions WHERE assessment_id = ? ORDER BY sort_order ASC, id ASC", (assessment_id,)
+        ).fetchall()
+    ]
+    groups = [
+        dict(g)
+        for g in conn.execute(
+            """SELECT g.id, g.name FROM assessment_groups ag
+               JOIN groups g ON g.id = ag.group_id
+               WHERE ag.assessment_id = ?""",
+            (assessment_id,),
+        ).fetchall()
+    ]
+    item = dict(row)
+    item["has_qr"] = bool(row["qr_image_path"])
+    item["groups"] = groups
+    item["questions"] = questions
+    return {"assessment": item}
+
+
+@router.post("/assessments", status_code=status.HTTP_201_CREATED)
+async def create_assessment(
+    title: str = Form(...),
+    description: str = Form(""),
+    type: str = Form(...),
+    time_limit_minutes: int = Form(...),
+    negative_marking: float = Form(0.0),
+    allow_retakes: bool = Form(True),
+    price_inr: int = Form(0),
+    upi_id: str = Form(""),
+    target_all: bool = Form(True),
+    group_ids: str = Form(""),
+    is_published: bool = Form(True),
+    questions_json: str = Form(""),
+    qr_image: Optional[UploadFile] = File(default=None),
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Create a timed quiz or a paid mock test (with specific QR code upload)."""
+    if type not in ("quiz", "mock_test"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Type must be 'quiz' or 'mock_test'.")
+    if time_limit_minutes <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Time limit must be > 0 minutes.")
+    if negative_marking < 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Negative marking cannot be negative.")
+
+    if type == "quiz":
+        effective_price = 0
+        effective_retakes = 1 if allow_retakes else 0
+    else:
+        if price_inr <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Paid mock test must have a fee greater than ₹0.",
+            )
+        effective_price = int(price_inr)
+        # Approved mock test unlocks unlimited attempts for that student
+        effective_retakes = 1
+
+    parsed_groups = _parse_group_ids(group_ids)
+    if not target_all:
+        clean_ids = sorted(set(parsed_groups))
+        if not clean_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Select at least one group when not targeting All Students.",
+            )
+        placeholders = ",".join("?" for _ in clean_ids)
+        valid_count = conn.execute(f"SELECT COUNT(*) FROM groups WHERE id IN ({placeholders})", clean_ids).fetchone()[0]
+        if valid_count != len(clean_ids):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="One or more selected groups do not exist.")
+
+    q_models: list[QuestionInput] = []
+    if questions_json.strip():
+        try:
+            raw_list = json.loads(questions_json)
+            q_models = [QuestionInput(**item) for item in raw_list]
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid questions JSON: {exc}")
+
+    qr_path = ""
+    if qr_image and qr_image.filename:
+        qr_path, _ = await save_upload_file(qr_image, "qrs", ALLOWED_IMAGE_EXTS)
+    elif type == "mock_test" and not upi_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Upload a Payment QR image (or specify a UPI ID) for a paid mock test.",
+        )
+
+    cur = conn.execute(
+        """INSERT INTO assessments
+           (title, description, type, time_limit_minutes, negative_marking, allow_retakes,
+            price_inr, qr_image_path, upi_id, target_all, is_published, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            title.strip(),
+            description.strip(),
+            type,
+            int(time_limit_minutes),
+            float(negative_marking),
+            effective_retakes,
+            effective_price,
+            qr_path,
+            upi_id.strip(),
+            1 if target_all else 0,
+            1 if is_published else 0,
+            admin["id"],
+            utc_now_iso(),
+        ),
+    )
+    assessment_id = cur.lastrowid
+    _sync_target_groups(conn, "assessment_groups", "assessment_id", assessment_id, target_all, parsed_groups)
+
+    added_questions = 0
+    if q_models:
+        added_questions = _insert_questions(conn, assessment_id, q_models)
+
+    conn.commit()
+    return {
+        "id": assessment_id,
+        "added_questions": added_questions,
+        "message": f"{'Timed quiz' if type == 'quiz' else 'Paid mock test'} created.",
+    }
+
+
+@router.patch("/assessments/{assessment_id}")
+async def update_assessment(
+    assessment_id: int,
+    is_published: Optional[bool] = Form(default=None),
+    time_limit_minutes: Optional[int] = Form(default=None),
+    price_inr: Optional[int] = Form(default=None),
+    upi_id: Optional[str] = Form(default=None),
+    qr_image: Optional[UploadFile] = File(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Update assessment publish state, time limit, price, or QR image."""
+    row = conn.execute("SELECT * FROM assessments WHERE id = ?", (assessment_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found.")
+
+    updates = []
+    params: list = []
+    if is_published is not None:
+        updates.append("is_published = ?")
+        params.append(1 if is_published else 0)
+    if time_limit_minutes is not None:
+        if time_limit_minutes <= 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Time limit must be > 0.")
+        updates.append("time_limit_minutes = ?")
+        params.append(int(time_limit_minutes))
+    if price_inr is not None and row["type"] == "mock_test":
+        if price_inr <= 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Price must be > 0.")
+        updates.append("price_inr = ?")
+        params.append(int(price_inr))
+    if upi_id is not None:
+        updates.append("upi_id = ?")
+        params.append(upi_id.strip())
+    if qr_image and qr_image.filename:
+        qr_path, _ = await save_upload_file(qr_image, "qrs", ALLOWED_IMAGE_EXTS)
+        updates.append("qr_image_path = ?")
+        params.append(qr_path)
+
+    if updates:
+        params.append(assessment_id)
+        conn.execute(f"UPDATE assessments SET {', '.join(updates)} WHERE id = ?", params)
+        conn.commit()
+    return {"message": "Assessment updated."}
+
+
+@router.delete("/assessments/{assessment_id}")
+def delete_assessment(assessment_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Delete an assessment and its questions/attempts."""
+    cur = conn.execute("DELETE FROM assessments WHERE id = ?", (assessment_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found.")
+    return {"message": "Assessment deleted."}
+
+
+@router.post("/assessments/{assessment_id}/questions", status_code=status.HTTP_201_CREATED)
+def add_questions(
+    assessment_id: int,
+    payload: BulkQuestionsInput,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Add one or more questions to an assessment."""
+    if not conn.execute("SELECT id FROM assessments WHERE id = ?", (assessment_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found.")
+    if not payload.questions:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide at least one question.")
+    count = _insert_questions(conn, assessment_id, payload.questions)
+    conn.commit()
+    return {"added": count, "message": f"Added {count} question(s)."}
+
+
+@router.post("/assessments/{assessment_id}/questions/csv", status_code=status.HTTP_201_CREATED)
+async def import_questions_csv(
+    assessment_id: int,
+    file: UploadFile = File(...),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Bulk import MCQ questions from CSV (question,option_a,option_b,option_c,option_d,correct_option,marks,explanation)."""
+    if not conn.execute("SELECT id FROM assessments WHERE id = ?", (assessment_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found.")
+    raw = await file.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        limit_mb = max(1, round(MAX_UPLOAD_BYTES / (1024 * 1024), 1))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"CSV exceeds {limit_mb} MB size limit.")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="CSV must be UTF-8 encoded.")
+
+    reader = csv.DictReader(io.StringIO(text))
+    required_cols = {"question", "option_a", "option_b", "option_c", "option_d", "correct_option"}
+    headers = {h.strip() for h in (reader.fieldnames or []) if h}
+    missing = sorted(required_cols - headers)
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"CSV missing required column(s): {', '.join(missing)}",
+        )
+
+    parsed: list[QuestionInput] = []
+    for row_num, row in enumerate(reader, start=2):
+        if not (row.get("question") or "").strip():
+            continue
+        try:
+            parsed.append(
+                QuestionInput(
+                    question_text=(row.get("question") or "").strip(),
+                    option_a=(row.get("option_a") or "").strip(),
+                    option_b=(row.get("option_b") or "").strip(),
+                    option_c=(row.get("option_c") or "").strip(),
+                    option_d=(row.get("option_d") or "").strip(),
+                    correct_option=(row.get("correct_option") or "").strip(),
+                    marks=float((row.get("marks") or "").strip() or 1.0),
+                    explanation=(row.get("explanation") or "").strip(),
+                )
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid CSV data on row {row_num}: {exc}",
+            )
+    if not parsed:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No valid questions found in CSV.")
+    count = _insert_questions(conn, assessment_id, parsed)
+    conn.commit()
+    return {"added": count, "message": f"Imported {count} question(s) from CSV."}
+
+
+@router.delete("/questions/{question_id}")
+def delete_question(question_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Delete a single question."""
+    cur = conn.execute("DELETE FROM questions WHERE id = ?", (question_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found.")
+    return {"message": "Question deleted."}
+
+
+@router.get("/assessments/{assessment_id}/qr")
+def preview_assessment_qr(assessment_id: int, conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    """Serve mock test QR image to Admin."""
+    row = conn.execute("SELECT qr_image_path FROM assessments WHERE id = ?", (assessment_id,)).fetchone()
+    if not row or not row["qr_image_path"]:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="QR image not found.")
+    return serve_stored_file(row["qr_image_path"])
+
+
+@router.get("/assessments/{assessment_id}/results")
+def assessment_results(assessment_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """View student attempt leaderboard for an assessment."""
+    rows = conn.execute(
+        """SELECT atp.*, u.name AS student_name, u.email AS student_email
+           FROM attempts atp
+           JOIN users u ON u.id = atp.student_id
+           WHERE atp.assessment_id = ? AND atp.status != 'in_progress'
+           ORDER BY atp.score DESC, atp.submitted_at ASC""",
+        (assessment_id,),
+    ).fetchall()
+    return {"results": [dict(r) for r in rows]}
+
+
+@router.get("/payments")
+def list_payments(status_filter: Optional[str] = None, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List paid mock test unlock requests for Admin approval."""
+    where = ""
+    params: tuple = ()
+    if status_filter in ("pending", "approved", "rejected"):
+        where = "WHERE mp.status = ?"
+        params = (status_filter,)
+
+    rows = conn.execute(
+        f"""SELECT mp.*, u.name AS student_name, u.email AS student_email, u.phone AS student_phone,
+                   a.title AS mock_title
+            FROM mock_payments mp
+            JOIN users u ON u.id = mp.student_id
+            JOIN assessments a ON a.id = mp.assessment_id
+            {where}
+            ORDER BY CASE mp.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 ELSE 2 END, mp.id DESC""",
+        params,
+    ).fetchall()
+    items = []
+    for r in rows:
+        d = dict(r)
+        d["has_screenshot"] = bool(r["screenshot_path"])
+        items.append(d)
+    return {"payments": items}
+
+
+@router.get("/payments/{payment_id}/screenshot")
+def view_payment_screenshot(payment_id: int, conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    """Serve uploaded payment proof screenshot to Admin."""
+    row = conn.execute("SELECT screenshot_path FROM mock_payments WHERE id = ?", (payment_id,)).fetchone()
+    if not row or not row["screenshot_path"]:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment screenshot not found.")
+    return serve_stored_file(row["screenshot_path"])
+
+
+@router.post("/payments/{payment_id}/review")
+def review_payment(
+    payment_id: int,
+    payload: PaymentReviewInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Approve or reject a student's QR payment for a paid mock test."""
+    row = conn.execute("SELECT * FROM mock_payments WHERE id = ?", (payment_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment request not found.")
+    new_status = "approved" if payload.action == "approve" else "rejected"
+    conn.execute(
+        """UPDATE mock_payments
+           SET status = ?, admin_note = ?, reviewed_by = ?, reviewed_at = ?
+           WHERE id = ?""",
+        (new_status, payload.admin_note.strip(), admin["id"], utc_now_iso(), payment_id),
+    )
+    conn.commit()
+    return {
+        "status": new_status,
+        "message": (
+            "Payment approved! Student now has unlimited access to this mock test."
+            if new_status == "approved"
+            else "Payment rejected."
+        ),
+    }
+
+
+@router.get("/enquiries")
+def list_enquiries(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List public admission/demo enquiries."""
+    rows = conn.execute("SELECT * FROM enquiries ORDER BY id DESC").fetchall()
+    return {"enquiries": [dict(r) for r in rows]}
+
+
+@router.get("/site-content")
+def get_site_content(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Fetch editable campus/helpline settings, solo educator bio, mentors, and track records."""
+    row = conn.execute("SELECT * FROM site_settings WHERE id = 1").fetchone()
+    settings = dict(row) if row else {}
+    try:
+        settings["teacher_achievements"] = json.loads(settings.get("teacher_achievements") or "[]")
+    except Exception:
+        settings["teacher_achievements"] = []
+    settings["has_photo"] = bool(settings.get("teacher_photo_path"))
+
+    mentors = [dict(r) for r in conn.execute("SELECT * FROM mentors ORDER BY id ASC").fetchall()]
+    track_records = [dict(r) for r in conn.execute("SELECT * FROM track_records ORDER BY id ASC").fetchall()]
+    return {"settings": settings, "mentors": mentors, "track_records": track_records}
+
+
+@router.put("/settings")
+def update_site_settings(payload: SiteSettingsUpdate, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Update Campus address, timings, helpline phone/WhatsApp/email, and announcement banner."""
+    conn.execute(
+        """UPDATE site_settings
+           SET institute_name = ?, tagline = ?, announcement_text = ?,
+               phone = ?, whatsapp = ?, email = ?, address = ?, timings = ?
+           WHERE id = 1""",
+        (
+            payload.institute_name.strip(),
+            payload.tagline.strip(),
+            payload.announcement_text.strip(),
+            payload.phone.strip(),
+            payload.whatsapp.strip(),
+            payload.email.strip(),
+            payload.address.strip(),
+            payload.timings.strip(),
+        ),
+    )
+    conn.commit()
+    return {"message": "Campus & Helpline settings updated!"}
+
+
+@router.put("/teacher-profile")
+async def update_teacher_profile(
+    teacher_name: str = Form(...),
+    teacher_title: str = Form(...),
+    teacher_qualification: str = Form(""),
+    teacher_experience: str = Form(""),
+    teacher_bio: str = Form(...),
+    teacher_achievements_json: str = Form("[]"),
+    photo: Optional[UploadFile] = File(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Update the solo educator's bio, achievements list, and optional photo."""
+    try:
+        parsed = json.loads(teacher_achievements_json or "[]")
+        achievements = [str(x).strip() for x in parsed if str(x).strip()]
+    except Exception:
+        achievements = [line.strip() for line in teacher_achievements_json.splitlines() if line.strip()]
+
+    updates = [
+        "teacher_name = ?",
+        "teacher_title = ?",
+        "teacher_qualification = ?",
+        "teacher_experience = ?",
+        "teacher_bio = ?",
+        "teacher_achievements = ?",
+    ]
+    params: list = [
+        teacher_name.strip(),
+        teacher_title.strip(),
+        teacher_qualification.strip(),
+        teacher_experience.strip(),
+        teacher_bio.strip(),
+        json.dumps(achievements),
+    ]
+    if photo and photo.filename:
+        photo_path, _ = await save_upload_file(photo, "teacher", ALLOWED_IMAGE_EXTS)
+        updates.append("teacher_photo_path = ?")
+        params.append(photo_path)
+
+    conn.execute(f"UPDATE site_settings SET {', '.join(updates)} WHERE id = 1", params)
+    conn.commit()
+    return {"message": "Teacher Bio & Achievements updated!"}
+
+
+@router.post("/mentors", status_code=status.HTTP_201_CREATED)
+def create_mentor(payload: MentorInput, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Add a mentor card."""
+    cur = conn.execute(
+        "INSERT INTO mentors (name, role_badge, qualification, bio, is_active) VALUES (?, ?, ?, ?, ?)",
+        (payload.name.strip(), payload.role_badge.strip(), payload.qualification.strip(), payload.bio.strip(), 1 if payload.is_active else 0),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM mentors WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {"mentor": dict(row), "message": "Mentor added!"}
+
+
+@router.put("/mentors/{mentor_id}")
+def update_mentor(mentor_id: int, payload: MentorInput, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Edit an existing mentor card."""
+    cur = conn.execute(
+        "UPDATE mentors SET name = ?, role_badge = ?, qualification = ?, bio = ?, is_active = ? WHERE id = ?",
+        (payload.name.strip(), payload.role_badge.strip(), payload.qualification.strip(), payload.bio.strip(), 1 if payload.is_active else 0, mentor_id),
+    )
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mentor not found.")
+    row = conn.execute("SELECT * FROM mentors WHERE id = ?", (mentor_id,)).fetchone()
+    return {"mentor": dict(row), "message": "Mentor updated!"}
+
+
+@router.delete("/mentors/{mentor_id}")
+def delete_mentor(mentor_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Delete a mentor card."""
+    cur = conn.execute("DELETE FROM mentors WHERE id = ?", (mentor_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mentor not found.")
+    return {"message": "Mentor deleted."}
+
+
+@router.post("/track-records", status_code=status.HTTP_201_CREATED)
+def create_track_record(payload: TrackRecordInput, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Add a student achievement or review to the Track Record section."""
+    cur = conn.execute(
+        "INSERT INTO track_records (badge, title_name, description, is_active) VALUES (?, ?, ?, ?)",
+        (payload.badge.strip(), payload.title_name.strip(), payload.description.strip(), 1 if payload.is_active else 0),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM track_records WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {"track_record": dict(row), "message": "Track record added!"}
+
+
+@router.put("/track-records/{record_id}")
+def update_track_record(record_id: int, payload: TrackRecordInput, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Edit a track record entry."""
+    cur = conn.execute(
+        "UPDATE track_records SET badge = ?, title_name = ?, description = ?, is_active = ? WHERE id = ?",
+        (payload.badge.strip(), payload.title_name.strip(), payload.description.strip(), 1 if payload.is_active else 0, record_id),
+    )
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Track record not found.")
+    row = conn.execute("SELECT * FROM track_records WHERE id = ?", (record_id,)).fetchone()
+    return {"track_record": dict(row), "message": "Track record updated!"}
+
+
+@router.delete("/track-records/{record_id}")
+def delete_track_record(record_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Delete a track record entry."""
+    cur = conn.execute("DELETE FROM track_records WHERE id = ?", (record_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Track record not found.")
+    return {"message": "Track record deleted."}

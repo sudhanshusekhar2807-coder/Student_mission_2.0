@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Panel | Student Mission 2.0</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="/static/assets/logo.svg" />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body>
+  <!-- Admin Auth Screen -->
+  <div id="auth-screen" class="auth-wrapper">
+    <div class="auth-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1.25rem;">
+        <a href="/" class="brand">
+          <img src="/static/assets/logo.svg" alt="Logo" />
+          <span>Student Mission 2.0 <small>Admin Panel</small></span>
+        </a>
+        <a href="/" class="btn btn-outline btn-sm">&larr; Home</a>
+      </div>
+
+      <h2 style="margin-bottom:0.5rem;">Admin Sign In</h2>
+      <p style="color:var(--muted);font-size:0.9rem;margin-bottom:1.15rem;">Manage groups, targeted notices, study materials, timed quizzes, and paid mock test approvals.</p>
+
+      <form id="admin-login-form" class="form-grid">
+        <div class="field">
+          <label for="admin-email">Admin Email</label>
+          <input id="admin-email" type="email" required placeholder="admin@studentmission.in" />
+        </div>
+        <div class="field">
+          <label for="admin-password">Password</label>
+          <input id="admin-password" type="password" required placeholder="Enter admin password" />
+        </div>
+        <button type="submit" class="btn btn-primary">Sign In to Admin Panel</button>
+        <p id="admin-demo-hint" class="hidden" style="font-size:0.8rem;color:var(--muted);background:#f8fafc;padding:0.65rem;border-radius:8px;border:1px solid var(--border);">
+          Default Admin: <strong>admin@studentmission.in</strong> / <strong>Admin@123</strong>
+        </p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin Portal Shell -->
+  <div id="portal-screen" class="portal-shell hidden">
+    <aside class="portal-sidebar">
+      <a href="/" class="brand" style="color:#fff;">
+        <img src="/static/assets/logo.svg" alt="Logo" />
+        <span>Student Mission 2.0 <small style="color:#fbbf24;">Admin Panel</small></span>
+      </a>
+
+      <nav class="portal-nav">
+        <button data-tab="overview" class="active">Dashboard</button>
+        <button data-tab="batches">Batches &amp; Timings</button>
+        <button data-tab="profile">Teacher Bio &amp; Campus</button>
+        <button data-tab="showcase">Mentors &amp; Track Record</button>
+        <button data-tab="groups">Groups &amp; Students</button>
+        <button data-tab="notices">Publish Notices</button>
+        <button data-tab="materials">Study Material</button>
+        <button data-tab="quizzes">Timed Quizzes</button>
+        <button data-tab="mocks">Paid Mock Tests</button>
+        <button data-tab="payments">Payment Approvals <span id="nav-pending-badge" class="badge badge-amber">0</span></button>
+        <button data-tab="enquiries">Demo Enquiries</button>
+      </nav>
+
+      <div style="margin-top:auto;display:grid;gap:0.5rem;">
+        <a href="/student" class="btn btn-outline btn-sm" style="background:transparent;color:#e2e8f0;border-color:rgba(255,255,255,0.2);">Open Student Portal</a>
+        <button id="admin-logout-btn" class="btn btn-danger btn-sm">Logout</button>
+      </div>
+    </aside>
+
+    <main class="portal-main">
+      <div class="portal-topbar">
+        <div>
+          <h2 id="admin-title">Admin Dashboard</h2>
+          <p style="color:var(--muted);font-size:0.88rem;">Control center for Student Mission 2.0</p>
+        </div>
+        <button id="admin-refresh-btn" class="btn btn-outline btn-sm">Refresh Data</button>
+      </div>
+
+      <!-- Tab: Overview -->
+      <section id="tab-overview" class="tab-panel">
+        <div id="kpi-grid" class="kpi-grid"></div>
+        <div class="card">
+          <h3>Quick Actions</h3>
+          <div style="display:flex;flex-wrap:wrap;gap:0.65rem;">
+            <button class="btn btn-primary btn-sm jump-tab" data-tab="batches">+ Add / Edit Batch</button>
+            <button class="btn btn-outline btn-sm jump-tab" data-tab="profile">Edit Teacher Bio &amp; Campus</button>
+            <button class="btn btn-outline btn-sm jump-tab" data-tab="showcase">+ Mentors &amp; Track Record</button>
+            <button class="btn btn-primary btn-sm jump-tab" data-tab="notices">+ Publish Notice</button>
+            <button class="btn btn-primary btn-sm jump-tab" data-tab="materials">+ Upload Study Material</button>
+            <button class="btn btn-amber btn-sm jump-tab" data-tab="quizzes">+ Create Timed Quiz</button>
+            <button class="btn btn-amber btn-sm jump-tab" data-tab="mocks">+ Create Paid Mock Test</button>
+            <button class="btn btn-success btn-sm jump-tab" data-tab="payments">Review QR Payments</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Batches & Timings -->
+      <section id="tab-batches" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+              <h3 id="batch-form-title">Add New Batch</h3>
+              <button id="batch-cancel-edit" type="button" class="btn btn-outline btn-sm hidden">Cancel Edit</button>
+            </div>
+            <form id="batch-form" class="form-grid">
+              <input type="hidden" id="batch-id" />
+              <div class="field">
+                <label for="batch-title">Batch / Course Name *</label>
+                <input id="batch-title" required placeholder="e.g. Morning SSC Target Batch" />
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="batch-category">Category *</label>
+                  <input id="batch-category" list="batch-category-list" required placeholder="Foundation / Entrance / Competitive" />
+                  <datalist id="batch-category-list">
+                    <option value="Foundation"></option>
+                    <option value="Entrance"></option>
+                    <option value="Competitive"></option>
+                  </datalist>
+                </div>
+                <div class="field">
+                  <label for="batch-audience">Target Students *</label>
+                  <input id="batch-audience" required placeholder="e.g. Classes 6th–8th" />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="batch-timing">Batch Timing *</label>
+                  <input id="batch-timing" required placeholder="e.g. Morning: 7:00 AM – 9:00 AM" />
+                </div>
+                <div class="field">
+                  <label for="batch-duration">Duration *</label>
+                  <input id="batch-duration" required placeholder="e.g. 10 Months" />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="batch-mode">Mode *</label>
+                  <select id="batch-mode">
+                    <option value="Offline & Hybrid">Offline &amp; Hybrid</option>
+                    <option value="Offline & Online">Offline &amp; Online</option>
+                    <option value="Offline">Offline</option>
+                    <option value="Online">Online</option>
+                    <option value="Hybrid">Hybrid</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="batch-badge">Badge (Optional)</label>
+                  <input id="batch-badge" placeholder="e.g. New Batch / Most Popular" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="batch-highlights">Highlights (One per line)</label>
+                <textarea id="batch-highlights" rows="3" placeholder="Daily concept classes&#10;Weekly timed quizzes&#10;Personal doubt support"></textarea>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:0.75rem;">
+                <label class="check-pill"><input id="batch-active" type="checkbox" checked /> Show on Public Website</label>
+                <label id="batch-sync-group-wrap" class="check-pill"><input id="batch-sync-group" type="checkbox" /> Also create Student Portal Group</label>
+              </div>
+              <button id="batch-submit-btn" type="submit" class="btn btn-primary">Save Batch</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>All Batches &amp; Timings</h3>
+            <div id="admin-batches-list" style="display:grid;gap:0.75rem;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Groups & Students -->
+      <section id="tab-groups" class="tab-panel hidden">
+        <div class="grid-2" style="margin-bottom:1.5rem;">
+          <div class="card">
+            <h3>Create Student Batch / Group</h3>
+            <form id="group-form" class="form-grid">
+              <div class="field">
+                <label for="grp-name">Group Name *</label>
+                <input id="grp-name" required placeholder="e.g. Evening SSC Batch" />
+              </div>
+              <div class="field">
+                <label for="grp-desc">Description</label>
+                <input id="grp-desc" placeholder="Batch details..." />
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">Create Group</button>
+            </form>
+          </div>
+          <div class="card">
+            <h3>Existing Groups</h3>
+            <div id="groups-list" style="display:grid;gap:0.5rem;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Assign Students to Groups</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Student</th>
+                  <th>Contact</th>
+                  <th>Assigned Batch Groups</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="students-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Notices -->
+      <section id="tab-notices" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <h3>Publish New Notice</h3>
+            <form id="notice-form" class="form-grid">
+              <div class="field">
+                <label for="not-title">Notice Title *</label>
+                <input id="not-title" required placeholder="e.g. Sunday Scholarship Test Timings" />
+              </div>
+              <div class="field">
+                <label for="not-priority">Priority</label>
+                <select id="not-priority">
+                  <option value="normal">Normal</option>
+                  <option value="urgent">Urgent</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="not-body">Message *</label>
+                <textarea id="not-body" rows="4" required placeholder="Write notice details..."></textarea>
+              </div>
+              <div class="field">
+                <label>Audience *</label>
+                <label class="check-pill" style="margin-bottom:0.5rem;">
+                  <input id="not-target-all" type="checkbox" checked /> Publish to All Students
+                </label>
+                <div id="not-groups-picker" class="checkbox-group hidden"></div>
+              </div>
+              <button type="submit" class="btn btn-primary">Publish Notice</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Published Notices</h3>
+            <div id="admin-notices-list" style="display:grid;gap:0.75rem;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Study Materials -->
+      <section id="tab-materials" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <h3>Publish Study Material</h3>
+            <form id="material-form" class="form-grid">
+              <div class="field">
+                <label for="mat-title">Material Title *</label>
+                <input id="mat-title" required placeholder="e.g. Percentage & Ratio Practice Sheet" />
+              </div>
+              <div class="field">
+                <label for="mat-subject">Subject *</label>
+                <input id="mat-subject" required placeholder="e.g. Mathematics" />
+              </div>
+              <div class="field">
+                <label for="mat-desc">Description</label>
+                <textarea id="mat-desc" rows="2" placeholder="Short note about this file..."></textarea>
+              </div>
+              <div class="field">
+                <label for="mat-file">Upload File (PDF, TXT, DOC, PPT, Image)</label>
+                <input id="mat-file" type="file" accept=".pdf,.txt,.doc,.docx,.ppt,.pptx,.png,.jpg,.jpeg" />
+              </div>
+              <div class="field">
+                <label for="mat-url">Or External Resource URL</label>
+                <input id="mat-url" type="url" placeholder="https://..." />
+              </div>
+              <div class="field">
+                <label>Audience *</label>
+                <label class="check-pill" style="margin-bottom:0.5rem;">
+                  <input id="mat-target-all" type="checkbox" checked /> Publish to All Students
+                </label>
+                <div id="mat-groups-picker" class="checkbox-group hidden"></div>
+              </div>
+              <button type="submit" class="btn btn-primary">Publish Study Material</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Published Study Materials</h3>
+            <div id="admin-materials-list" style="display:grid;gap:0.75rem;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Timed Quizzes -->
+      <section id="tab-quizzes" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <h3>Create Timed Quiz</h3>
+            <form id="quiz-form" class="form-grid">
+              <div class="field">
+                <label for="qz-title">Quiz Title *</label>
+                <input id="qz-title" required placeholder="e.g. Speed Math Drill #3" />
+              </div>
+              <div class="field">
+                <label for="qz-desc">Description</label>
+                <textarea id="qz-desc" rows="2" placeholder="Syllabus or instructions..."></textarea>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="qz-time">Time Limit (Minutes) *</label>
+                  <input id="qz-time" type="number" min="1" value="10" required />
+                </div>
+                <div class="field">
+                  <label for="qz-neg">Negative Marking</label>
+                  <input id="qz-neg" type="number" step="0.25" min="0" value="0" />
+                </div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:0.75rem;">
+                <label class="check-pill"><input id="qz-retakes" type="checkbox" checked /> Allow Retakes</label>
+                <label class="check-pill"><input id="qz-published" type="checkbox" checked /> Publish Immediately</label>
+              </div>
+              <div class="field">
+                <label>Audience *</label>
+                <label class="check-pill" style="margin-bottom:0.5rem;">
+                  <input id="qz-target-all" type="checkbox" checked /> All Students
+                </label>
+                <div id="qz-groups-picker" class="checkbox-group hidden"></div>
+              </div>
+              <button type="submit" class="btn btn-primary">Create Quiz &amp; Add Questions</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>All Timed Quizzes</h3>
+            <div id="admin-quizzes-list" style="display:grid;gap:0.75rem;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Paid Mock Tests -->
+      <section id="tab-mocks" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <h3>Create Paid Mock Test</h3>
+            <form id="mock-form" class="form-grid">
+              <div class="field">
+                <label for="mk-title">Mock Test Title *</label>
+                <input id="mk-title" required placeholder="e.g. SSC CGL Full Mock Test #2" />
+              </div>
+              <div class="field">
+                <label for="mk-desc">Description</label>
+                <textarea id="mk-desc" rows="2" placeholder="Exam pattern & instructions..."></textarea>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="mk-price">Fee Amount (₹) *</label>
+                  <input id="mk-price" type="number" min="1" value="99" required />
+                </div>
+                <div class="field">
+                  <label for="mk-time">Time Limit (Minutes) *</label>
+                  <input id="mk-time" type="number" min="1" value="30" required />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="mk-neg">Negative Marking</label>
+                  <input id="mk-neg" type="number" step="0.25" min="0" value="0.25" />
+                </div>
+                <div class="field">
+                  <label for="mk-upi">UPI ID (Optional if QR uploaded)</label>
+                  <input id="mk-upi" placeholder="studentmission@upi" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="mk-qr">Specific Payment QR Code Image *</label>
+                <input id="mk-qr" type="file" accept=".png,.jpg,.jpeg,.webp,.svg" />
+              </div>
+              <label class="check-pill"><input id="mk-published" type="checkbox" checked /> Publish Immediately</label>
+              <div class="field">
+                <label>Audience *</label>
+                <label class="check-pill" style="margin-bottom:0.5rem;">
+                  <input id="mk-target-all" type="checkbox" checked /> All Students
+                </label>
+                <div id="mk-groups-picker" class="checkbox-group hidden"></div>
+              </div>
+              <button type="submit" class="btn btn-amber">Create Paid Mock Test &amp; Add Questions</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>All Paid Mock Tests</h3>
+            <div id="admin-mocks-list" style="display:grid;gap:0.75rem;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Payment Approvals -->
+      <section id="tab-payments" class="tab-panel hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;margin-bottom:1rem;">
+          <div>
+            <h3>Mock Test Payment Approvals</h3>
+            <p style="color:var(--muted);font-size:0.9rem;">Verify UTR &amp; screenshot. Approving grants the student <strong>unlimited attempts</strong> for that mock test.</p>
+          </div>
+          <div class="tabs" style="margin:0;">
+            <button class="tab-btn active pay-filter-btn" data-status="">All</button>
+            <button class="tab-btn pay-filter-btn" data-status="pending">Pending</button>
+            <button class="tab-btn pay-filter-btn" data-status="approved">Approved</button>
+            <button class="tab-btn pay-filter-btn" data-status="rejected">Rejected</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Student</th>
+                <th>Mock Test &amp; Fee</th>
+                <th>UTR &amp; Proof</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="payments-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: Enquiries -->
+      <section id="tab-enquiries" class="tab-panel hidden">
+        <h3 style="margin-bottom:1rem;">Public Demo &amp; Admission Enquiries</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Phone</th>
+                <th>Program &amp; Mode</th>
+                <th>Message</th>
+                <th>Date</th>
+              </tr>
+            </thead>
+            <tbody id="enquiries-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: Teacher Bio & Campus Settings -->
+      <section id="tab-profile" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <h3>Educator Bio &amp; Achievements</h3>
+            <form id="teacher-bio-form" class="form-grid">
+              <div style="display:flex;align-items:center;gap:1rem;">
+                <img id="adm-teacher-photo-preview" src="" alt="Teacher Photo" class="hidden" style="width:72px;height:72px;border-radius:12px;object-fit:cover;border:1px solid var(--border);" />
+                <div class="field" style="flex:1;">
+                  <label for="adm-teacher-photo">Upload Educator Photo (Optional)</label>
+                  <input id="adm-teacher-photo" type="file" accept=".png,.jpg,.jpeg,.webp" />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="adm-teacher-name">Educator Name *</label>
+                  <input id="adm-teacher-name" required />
+                </div>
+                <div class="field">
+                  <label for="adm-teacher-title">Role / Title *</label>
+                  <input id="adm-teacher-title" required />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="adm-teacher-qual">Qualification</label>
+                  <input id="adm-teacher-qual" />
+                </div>
+                <div class="field">
+                  <label for="adm-teacher-exp">Experience</label>
+                  <input id="adm-teacher-exp" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="adm-teacher-bio">About / Teaching Bio *</label>
+                <textarea id="adm-teacher-bio" rows="3" required></textarea>
+              </div>
+              <div class="field">
+                <label for="adm-teacher-achievements">Achievements (One per line)</label>
+                <textarea id="adm-teacher-achievements" rows="4" placeholder="500+ students mentored&#10;50+ Navodaya &amp; Sainik selections"></textarea>
+              </div>
+              <button type="submit" class="btn btn-primary">Save Teacher Bio &amp; Achievements</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Campus &amp; Helpline Settings</h3>
+            <form id="campus-settings-form" class="form-grid">
+              <div class="field">
+                <label for="set-name">Institute Name *</label>
+                <input id="set-name" required />
+              </div>
+              <div class="field">
+                <label for="set-tagline">Tagline *</label>
+                <input id="set-tagline" required />
+              </div>
+              <div class="field">
+                <label for="set-announcement">Top Announcement Banner Text</label>
+                <input id="set-announcement" />
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="set-phone">Helpline Phone *</label>
+                  <input id="set-phone" required />
+                </div>
+                <div class="field">
+                  <label for="set-whatsapp">WhatsApp Number (Digits with country code) *</label>
+                  <input id="set-whatsapp" required placeholder="919800000001" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="set-email">Helpline Email *</label>
+                <input id="set-email" type="email" required />
+              </div>
+              <div class="field">
+                <label for="set-address">Campus Address *</label>
+                <textarea id="set-address" rows="2" required></textarea>
+              </div>
+              <div class="field">
+                <label for="set-timings">Campus &amp; Helpline Timings *</label>
+                <input id="set-timings" required placeholder="Mon – Sat: 7:30 AM – 7:30 PM" />
+              </div>
+              <button type="submit" class="btn btn-amber">Save Campus &amp; Helpline</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:1.5rem;max-width:520px;">
+          <h3>Security: Change Admin Password</h3>
+          <form id="admin-change-pwd-form" class="form-grid">
+            <div class="field">
+              <label for="adm-curr-pwd">Current Password *</label>
+              <input id="adm-curr-pwd" type="password" required />
+            </div>
+            <div class="field">
+              <label for="adm-new-pwd">New Password (min 8 chars) *</label>
+              <input id="adm-new-pwd" type="password" minlength="8" required />
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm">Update Admin Password</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- Tab: Mentors & Track Record -->
+      <section id="tab-showcase" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;margin-bottom:1.5rem;">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+              <h3 id="mentor-form-title">Add Mentor</h3>
+              <button id="mentor-cancel-edit" type="button" class="btn btn-outline btn-sm hidden">Cancel Edit</button>
+            </div>
+            <form id="mentor-form" class="form-grid">
+              <input type="hidden" id="mentor-id" />
+              <div class="field">
+                <label for="mentor-name">Mentor Name *</label>
+                <input id="mentor-name" required placeholder="e.g. Rajesh Kumar" />
+              </div>
+              <div class="field">
+                <label for="mentor-role">Subject / Role Badge *</label>
+                <input id="mentor-role" required placeholder="e.g. Mathematics &amp; Aptitude" />
+              </div>
+              <div class="field">
+                <label for="mentor-qual">Qualification &amp; Experience *</label>
+                <input id="mentor-qual" required placeholder="e.g. M.Sc. Mathematics • 9+ Years Experience" />
+              </div>
+              <div class="field">
+                <label for="mentor-bio">Short Bio *</label>
+                <textarea id="mentor-bio" rows="3" required></textarea>
+              </div>
+              <label class="check-pill"><input id="mentor-active" type="checkbox" checked /> Show on Public Website</label>
+              <button id="mentor-submit-btn" type="submit" class="btn btn-primary btn-sm">Save Mentor</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Mentors List</h3>
+            <div id="admin-mentors-list" style="display:grid;gap:0.75rem;"></div>
+          </div>
+        </div>
+
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+              <h3 id="track-form-title">Add Track Record / Review</h3>
+              <button id="track-cancel-edit" type="button" class="btn btn-outline btn-sm hidden">Cancel Edit</button>
+            </div>
+            <form id="track-form" class="form-grid">
+              <input type="hidden" id="track-id" />
+              <div class="field">
+                <label for="track-badge">Achievement / Result Badge *</label>
+                <input id="track-badge" required placeholder="e.g. 97.4% • Class 10 Foundation" />
+              </div>
+              <div class="field">
+                <label for="track-name">Student / Parent Name *</label>
+                <input id="track-name" required placeholder="e.g. Rohan Mehta" />
+              </div>
+              <div class="field">
+                <label for="track-desc">Feedback / Achievement Story *</label>
+                <textarea id="track-desc" rows="3" required></textarea>
+              </div>
+              <label class="check-pill"><input id="track-active" type="checkbox" checked /> Show on Public Website</label>
+              <button id="track-submit-btn" type="submit" class="btn btn-amber btn-sm">Save Track Record</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Track Record List</h3>
+            <div id="admin-tracks-list" style="display:grid;gap:0.75rem;"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Question Builder Modal -->
+  <div id="q-modal" class="modal-backdrop">
+    <div class="modal-card" style="width:min(760px, 100%);">
+      <div class="modal-head">
+        <h3 id="q-modal-title">Manage Questions</h3>
+        <button id="q-modal-close" class="btn btn-outline btn-sm">&times;</button>
+      </div>
+
+      <div style="display:grid;gap:1.25rem;">
+        <form id="add-question-form" class="form-grid" style="background:#f8fafc;padding:1rem;border-radius:12px;border:1px solid var(--border);">
+          <input type="hidden" id="q-assessment-id" />
+          <strong>Add Single MCQ Question</strong>
+          <div class="field">
+            <label for="q-text">Question *</label>
+            <textarea id="q-text" rows="2" required placeholder="Enter question text..."></textarea>
+          </div>
+          <div class="form-row-2">
+            <div class="field"><label for="q-a">Option A *</label><input id="q-a" required /></div>
+            <div class="field"><label for="q-b">Option B *</label><input id="q-b" required /></div>
+          </div>
+          <div class="form-row-2">
+            <div class="field"><label for="q-c">Option C *</label><input id="q-c" required /></div>
+            <div class="field"><label for="q-d">Option D *</label><input id="q-d" required /></div>
+          </div>
+          <div class="form-row-2">
+            <div class="field">
+              <label for="q-correct">Correct Option *</label>
+              <select id="q-correct">
+                <option value="A">A</option>
+                <option value="B">B</option>
+                <option value="C">C</option>
+                <option value="D">D</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="q-marks">Marks *</label>
+              <input id="q-marks" type="number" step="0.5" min="0.5" value="2" required />
+            </div>
+          </div>
+          <div class="field">
+            <label for="q-exp">Explanation (Shown after submission)</label>
+            <input id="q-exp" placeholder="Optional solution step..." />
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">Add Question</button>
+        </form>
+
+        <form id="csv-upload-form" style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;background:#fff;padding:0.85rem;border-radius:10px;border:1px dashed var(--indigo);">
+          <div style="flex:1;min-width:220px;">
+            <strong style="font-size:0.86rem;">Bulk Import CSV</strong>
+            <p style="font-size:0.76rem;color:var(--muted);">Columns: question,option_a,option_b,option_c,option_d,correct_option,marks,explanation</p>
+          </div>
+          <input id="csv-file" type="file" accept=".csv" required />
+          <button type="submit" class="btn btn-outline btn-sm">Import CSV</button>
+        </form>
+
+        <div>
+          <strong style="display:block;margin-bottom:0.5rem;">Existing Questions (<span id="q-existing-count">0</span>)</strong>
+          <div id="q-existing-list" style="display:grid;gap:0.6rem;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Preview / Leaderboard Modal -->
+  <div id="info-modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="info-modal-title">Details</h3>
+        <button id="info-modal-close" class="btn btn-outline btn-sm">&times;</button>
+      </div>
+      <div id="info-modal-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/js/admin.js"></script>
+</body>
+</html>

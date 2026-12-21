@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: student-mission-2-0
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /health
+    disk:
+      name: sm-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: SM_ENV
+        value: production
+      - key: SM_COOKIE_SECURE
+        value: "true"
+      - key: SM_SEED_DEMO_DATA
+        value: "false"
+      - key: SM_DB_PATH
+        value: /data/student_mission.db
+      - key: SM_UPLOAD_DIR
+        value: /data/uploads
+      - key: SM_SECRET_KEY
+        generateValue: true
+      - key: SM_ADMIN_EMAIL
+        value: admin@studentmission.in
+      - key: SM_ADMIN_PASSWORD
+        sync: false

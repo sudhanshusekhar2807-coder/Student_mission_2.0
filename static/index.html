@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Student Mission 2.0 | Focused Coaching, Timed Quizzes & Mock Tests</title>
+  <meta name="description" content="Student Mission 2.0 offers Foundation (Classes 6th-10th), Navodaya/Sainik Entrance, and Competitive Exam coaching with batch-targeted study material, timed quizzes, and mock tests." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="/static/assets/logo.svg" />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body>
+  <!-- Top Announcement Bar -->
+  <div class="ticker-bar">
+    <div class="container ticker-inner">
+      <div>
+        <span class="ticker-badge">Admission Open</span>
+        <span id="announcement-text">New Foundation (6th–10th), Navodaya/Sainik &amp; Competitive Target Batches — Book your Free Demo Class!</span>
+      </div>
+      <div>
+        <a href="/student" style="color:#fbbf24;font-weight:700;">Student Portal &rarr;</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Navbar -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="/" class="brand">
+        <img src="/static/assets/logo.svg" alt="Student Mission 2.0 Logo" />
+        <span>Student Mission 2.0 <small>Mission-Driven Coaching</small></span>
+      </a>
+
+      <nav id="nav-links" class="nav-links">
+        <a href="#courses">Courses</a>
+        <a href="#teacher-bio">Educator</a>
+        <a href="#faculty">Mentors</a>
+        <a href="#results">Results</a>
+        <a href="#faq">FAQ</a>
+        <a href="#enquiry">Enquiry</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a href="/student" class="btn btn-outline btn-sm">Student Portal</a>
+        <a href="/admin" class="btn btn-primary btn-sm">Admin Panel</a>
+        <button id="mobile-toggle" class="mobile-toggle" aria-label="Menu">&#9776;</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Hero -->
+  <section class="hero">
+    <div class="container hero-grid">
+      <div>
+        <div class="hero-pill">Student Mission 2.0 &bull; Disciplined Exam Preparation</div>
+        <h1>Build Unshakeable Concepts with <span>Student Mission 2.0</span></h1>
+        <p>
+          Structured classroom &amp; hybrid coaching for Foundation (Classes 6th–10th), Navodaya/Sainik Entrance,
+          and Competitive Government Exams—backed by batch-specific study notes, live timed quizzes, and full-length mock tests.
+        </p>
+        <div class="hero-ctas">
+          <a href="#enquiry" class="btn btn-amber">Book Free Demo Class</a>
+          <a href="#courses" class="btn btn-outline" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.3);">Explore Batches</a>
+          <a href="/student" class="btn btn-outline" style="background:rgba(255,255,255,0.12);color:#fff;border-color:transparent;">Take Quiz / Mock Test</a>
+        </div>
+        <div class="stats-strip">
+          <div class="stat-box">
+            <strong id="stat-students">120+</strong>
+            <span>Active Portal Students</span>
+          </div>
+          <div class="stat-box">
+            <strong id="stat-quizzes">10+</strong>
+            <span>Timed Practice Quizzes</span>
+          </div>
+          <div class="stat-box">
+            <strong id="stat-mocks">5+</strong>
+            <span>Pro Mock Test Series</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-card">
+        <h3>Latest Notice Board</h3>
+        <div id="public-notices" class="notice-preview-list">
+          <div class="notice-preview-item">
+            <strong>Loading institute updates...</strong>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Courses -->
+  <section id="courses" class="section">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">Active Programs</span>
+        <h2>Courses &amp; Batches at Student Mission 2.0</h2>
+        <p>Focused long-term foundation and target preparation batches with small student groups and personal mentorship.</p>
+      </div>
+
+      <div id="course-tabs" class="tabs">
+        <button class="tab-btn active" data-category="All">All Batches</button>
+        <button class="tab-btn" data-category="Foundation">Foundation (6th–10th)</button>
+        <button class="tab-btn" data-category="Entrance">Navodaya &amp; Sainik</button>
+        <button class="tab-btn" data-category="Competitive">Competitive Exams</button>
+      </div>
+
+      <div id="courses-grid" class="grid-3"></div>
+    </div>
+  </section>
+
+  <!-- Why Us -->
+  <section id="why-us" class="section section-alt">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">The Mission Advantage</span>
+        <h2>Why Students &amp; Parents Trust Us</h2>
+        <p>Every batch combines classroom clarity with our dedicated digital portal for daily practice.</p>
+      </div>
+      <div class="grid-3">
+        <div class="card">
+          <span class="badge badge-indigo">Batch-Targeted Portal</span>
+          <h3>Group-Specific Study Material</h3>
+          <p style="color:var(--muted);">Students receive notes, formula sheets, and notices tailored specifically to their assigned batch group—zero clutter.</p>
+        </div>
+        <div class="card">
+          <span class="badge badge-amber">Speed &amp; Accuracy</span>
+          <h3>Server-Timed Quizzes</h3>
+          <p style="color:var(--muted);">Practice under real exam countdown limits created by faculty, with instant scorecards and step-by-step solutions.</p>
+        </div>
+        <div class="card">
+          <span class="badge badge-green">Unlimited Retakes</span>
+          <h3>Verified Mock Test Series</h3>
+          <p style="color:var(--muted);">Unlock premium mock tests via instant QR payment. Once approved by Admin, retake tests unlimited times to master accuracy.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Solo Educator Bio & Achievements -->
+  <section id="teacher-bio" class="section">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">Founder &amp; Educator</span>
+        <h2>Meet Your Mentor</h2>
+        <p>Personal guidance, structured classroom clarity, and direct accountability from one dedicated educator.</p>
+      </div>
+      <div id="teacher-bio-card" class="card" style="padding:2rem;"></div>
+    </div>
+  </section>
+
+  <!-- Mentors -->
+  <section id="faculty" class="section section-alt">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">Mentors</span>
+        <h2>Guidance &amp; Subject Expertise</h2>
+      </div>
+      <div id="faculty-grid" class="grid-3"></div>
+    </div>
+  </section>
+
+  <!-- Results & Testimonials -->
+  <section id="results" class="section">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">Track Record</span>
+        <h2>Student Achievements &amp; Parent Feedback</h2>
+      </div>
+      <div id="results-grid" class="grid-3"></div>
+    </div>
+  </section>
+
+  <!-- Enquiry Section -->
+  <section id="enquiry" class="section">
+    <div class="container grid-2" style="align-items:start;">
+      <div>
+        <span class="badge badge-amber" style="margin-bottom:0.75rem;">Free Counseling &amp; Demo</span>
+        <h2 style="font-size:2rem;margin-bottom:0.75rem;">Book Your Free Demo Class</h2>
+        <p style="color:var(--muted);margin-bottom:1.5rem;">
+          Fill out the enquiry form to schedule a free demo session or ask about batch timings, study material, and mock test series.
+        </p>
+        <div class="card">
+          <strong>Campus &amp; Helpline Details</strong>
+          <p id="contact-address" style="color:var(--muted);font-size:0.92rem;">2nd Floor, Mission Knowledge Tower, Main Market Road</p>
+          <p id="contact-timings" style="color:var(--muted);font-size:0.92rem;">Mon – Sat: 7:30 AM – 7:30 PM</p>
+          <p id="contact-phone" style="font-weight:700;color:var(--indigo);">+91 98000 00001</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Admission / Demo Enquiry</h3>
+        <form id="enquiry-form" class="form-grid">
+          <div class="form-row-2">
+            <div class="field">
+              <label for="enq-name">Student Name *</label>
+              <input id="enq-name" required placeholder="e.g. Aarav Sharma" />
+            </div>
+            <div class="field">
+              <label for="enq-phone">Phone / WhatsApp *</label>
+              <input id="enq-phone" required placeholder="10-digit mobile number" />
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="field">
+              <label for="enq-program">Target Batch *</label>
+              <select id="enq-program" required>
+                <option value="Foundation Mastery (Classes 6th–8th)">Foundation Mastery (6th–8th)</option>
+                <option value="Board & Olympiad Foundation (Classes 9th–10th)">Foundation (9th–10th)</option>
+                <option value="Navodaya & Sainik School Entrance Batch">Navodaya &amp; Sainik Entrance</option>
+                <option value="SSC, Railway & State Govt Target Batch">SSC, Railway &amp; State Govt</option>
+                <option value="Banking & Quantitative Aptitude Special">Banking &amp; Quant Special</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="enq-mode">Preferred Mode</label>
+              <select id="enq-mode">
+                <option value="Offline">Offline Classroom</option>
+                <option value="Online">Online Live</option>
+                <option value="Hybrid">Hybrid</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="enq-msg">Message / Question (Optional)</label>
+            <textarea id="enq-msg" rows="3" placeholder="Any questions about timings, demo class, or mock tests..."></textarea>
+          </div>
+          <button type="submit" class="btn btn-primary">Submit Enquiry</button>
+          <div id="enq-success" class="hidden" style="background:var(--emerald-soft);color:#065f46;padding:0.85rem;border-radius:10px;font-size:0.9rem;">
+            <p id="enq-success-text" style="margin-bottom:0.5rem;font-weight:600;"></p>
+            <a id="enq-wa-link" href="#" target="_blank" rel="noopener" class="btn btn-success btn-sm">Send Copy on WhatsApp</a>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section id="faq" class="section section-alt">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">FAQ</span>
+        <h2>Frequently Asked Questions</h2>
+      </div>
+      <div class="faq-list">
+        <div class="faq-item open">
+          <button class="faq-q">How do students access batch-specific notes and timed quizzes? <span>+</span></button>
+          <div class="faq-a">Register on the <a href="/student" style="color:var(--indigo);font-weight:600;">Student Portal</a>. Once Admin assigns you to your batch group, all group-specific study materials, notices, and timed quizzes appear automatically in your dashboard.</div>
+        </div>
+        <div class="faq-item">
+          <button class="faq-q">How does the Paid Mock Test QR unlock system work? <span>+</span></button>
+          <div class="faq-a">Inside the Student Portal, click <strong>Pay &amp; Unlock</strong> on any paid mock test to scan its specific payment QR code, enter your UTR/Transaction ID, and upload the payment screenshot. Once Admin approves, you unlock <strong>unlimited attempts</strong> for that mock test.</div>
+        </div>
+        <div class="faq-item">
+          <button class="faq-q">What happens if the quiz countdown timer runs out? <span>+</span></button>
+          <div class="faq-a">Our timer is enforced on the server. When the countdown reaches 00:00, your saved answers are automatically submitted and graded so you get an instant scorecard without losing progress.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <div class="container" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:1rem;align-items:center;">
+      <div>
+        <strong style="color:#fff;">Student Mission 2.0</strong> &mdash; Empowering disciplined learners.
+      </div>
+      <div style="display:flex;gap:1.25rem;">
+        <a href="/student">Student Portal</a>
+        <a href="/admin">Admin Panel</a>
+        <a href="#enquiry">Contact</a>
+      </div>
+    </div>
+  </footer>
+
+  <a id="wa-float" class="wa-float" href="https://wa.me/919800000001" target="_blank" rel="noopener">WhatsApp Us</a>
+
+  <script type="module" src="/static/js/public.js"></script>
+</body>
+</html>

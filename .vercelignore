@@ -1,0 +1,14 @@
+tests/
+uploads/
+*.db
+*.db-wal
+*.db-shm
+.secret_key
+.env
+.pytest_cache/
+__pycache__/
+Dockerfile
+.dockerignore
+render.yaml
+Procfile
+requirements-dev.txt

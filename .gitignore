@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+.secret_key
+
+# Local SQLite Database & Runtime Uploads
+*.db
+*.db-wal
+*.db-shm
+student_mission.db
+uploads/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
