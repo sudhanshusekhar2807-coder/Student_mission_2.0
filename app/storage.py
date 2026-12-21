@@ -149,3 +149,37 @@ def get_bytes(
     if not candidate.is_relative_to(root) or not candidate.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found.")
     return candidate.read_bytes(), guessed_mime
+
+
+def delete_bytes(
+    relative_path: str,
+    client: Optional[httpx.Client] = None,
+) -> None:
+    """Best-effort delete of a stored object from Supabase Storage or local disk."""
+    if not relative_path:
+        return
+    rel = relative_path.lstrip("/").replace("\\", "/")
+
+    if is_supabase_storage_enabled():
+        url, key, bucket = _supabase_config()
+        own_client = client is None
+        cli = client or httpx.Client(timeout=15.0)
+        try:
+            cli.delete(
+                f"{url}/storage/v1/object/{bucket}/{rel}",
+                headers=_supabase_headers(key),
+            )
+        except httpx.HTTPError:
+            pass
+        finally:
+            if own_client:
+                cli.close()
+        return
+
+    try:
+        root = get_upload_root().resolve()
+        candidate = (root / rel).resolve()
+        if candidate.is_relative_to(root) and candidate.is_file():
+            candidate.unlink()
+    except OSError:
+        pass

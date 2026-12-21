@@ -627,13 +627,17 @@ def test_security_audit_hardening_fixes(client: TestClient) -> None:
     assert "script-src 'self'" in home.headers["Content-Security-Policy"]
     assert home.headers.get("Permissions-Policy") == "camera=(), microphone=(), geolocation=()"
 
-    # 2. Cross-origin CSRF Origin check blocks untrusted origins on state-changing API calls
+    # 2. Cross-origin CSRF Origin check blocks untrusted origins WITH full security headers
     csrf_res = client.post(
         "/api/public/enquiries",
         headers={"Origin": "https://evil.example.com"},
         json={"name": "Bad", "phone": "9876543210", "target_program": "Foundation", "mode": "Offline"},
     )
     assert csrf_res.status_code == 403
+    assert csrf_res.headers.get("X-Frame-Options") == "SAMEORIGIN"
+    assert csrf_res.headers.get("X-Content-Type-Options") == "nosniff"
+    assert csrf_res.headers.get("Permissions-Policy") == "camera=(), microphone=(), geolocation=()"
+    assert csrf_res.headers.get("Cache-Control") == "no-store"
 
     # 3. Registration email & 8-char password enforcement
     bad_email = client.post(
@@ -809,7 +813,7 @@ def test_email_otp_registration_and_forgot_password_flows(
     assert fp_stu.status_code == 200
     stu_reset_otp = fp_stu.json()["dev_otp"]
 
-    # Wrong portal role blocked on reset
+    # Wrong portal role blocked on reset WITHOUT consuming the valid OTP
     wrong_role_reset = client.post(
         "/api/auth/forgot-password/reset",
         json={
@@ -821,11 +825,7 @@ def test_email_otp_registration_and_forgot_password_flows(
     )
     assert wrong_role_reset.status_code == 403
 
-    # Re-issue OTP (consumed by failed role check) and reset on student portal
-    stu_reset_otp = client.post(
-        "/api/auth/forgot-password/send-otp",
-        json={"email": "riya@studentmission.in", "expected_role": "student"},
-    ).json()["dev_otp"]
+    # Same valid OTP still works on the matching student portal
     ok_reset = client.post(
         "/api/auth/forgot-password/reset",
         json={
@@ -880,6 +880,38 @@ def test_email_otp_registration_and_forgot_password_flows(
         json={"email": "riya@studentmission.in", "otp_code": wrong_code, "new_password": "AnotherPassword!9"},
     )
     assert lock_res.status_code == 429
+
+    # 8. Admin SVG upload blocked, audit logs populated, and CSP-safe analytics script served
+    svg_qr = client.post(
+        "/api/admin/assessments",
+        data={
+            "title": "Admin SVG Block",
+            "description": "Block admin SVG",
+            "type": "mock_test",
+            "time_limit_minutes": "10",
+            "negative_marking": "0",
+            "price_inr": "50",
+            "upi_id": "",
+            "target_all": "true",
+            "is_published": "true",
+        },
+        files={"qr_image": ("evil.svg", b"<svg></svg>", "image/svg+xml")},
+    )
+    assert svg_qr.status_code == 400
+    assert client.get("/static/js/va.js").status_code == 200
+    assert "window.va =" not in client.get("/").text
+
+    mat_del = client.post(
+        "/api/admin/materials",
+        data={"title": "Temp Delete", "subject": "Math", "description": "", "target_all": "true", "group_ids": "[]", "external_url": ""},
+        files={"file": ("temp.txt", b"delete me cleanly", "text/plain")},
+    )
+    assert mat_del.status_code == 201
+    mid = mat_del.json()["id"]
+    assert client.delete(f"/api/admin/materials/{mid}").status_code == 200
+    logs = client.get("/api/admin/audit-logs")
+    assert logs.status_code == 200
+    assert any(row["action"] == "delete_material" for row in logs.json()["audit_logs"])
 
 
 

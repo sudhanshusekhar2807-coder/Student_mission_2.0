@@ -18,11 +18,13 @@ from app.deps import (
     ALLOWED_LINK_TABLES,
     ALLOWED_MATERIAL_EXTS,
     MAX_UPLOAD_BYTES,
+    log_audit_event,
     require_admin,
     save_upload_file,
     serve_stored_file,
     validate_external_url,
 )
+from app.storage import delete_bytes
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
@@ -321,12 +323,18 @@ def update_group(group_id: int, payload: GroupCreate, conn: sqlite3.Connection =
 
 
 @router.delete("/groups/{group_id}")
-def delete_group(group_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+def delete_group(
+    group_id: int,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
     """Delete a group."""
     cur = conn.execute("DELETE FROM groups WHERE id = ?", (group_id,))
-    conn.commit()
     if cur.rowcount == 0:
+        conn.commit()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Group not found.")
+    log_audit_event(conn, admin["id"], "delete_group", "group", group_id)
+    conn.commit()
     return {"message": "Group deleted."}
 
 
@@ -372,6 +380,7 @@ def assign_student_groups(
 def update_student_status(
     student_id: int,
     payload: StudentStatusUpdate,
+    admin: dict = Depends(require_admin),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Activate or deactivate a student account."""
@@ -379,9 +388,11 @@ def update_student_status(
         "UPDATE users SET is_active = ? WHERE id = ? AND role = 'student'",
         (1 if payload.is_active else 0, student_id),
     )
-    conn.commit()
     if cur.rowcount == 0:
+        conn.commit()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    log_audit_event(conn, admin["id"], "student_activate" if payload.is_active else "student_deactivate", "student", student_id)
+    conn.commit()
     return {"message": "Student status updated."}
 
 
@@ -508,12 +519,20 @@ def download_material_admin(material_id: int, conn: sqlite3.Connection = Depends
 
 
 @router.delete("/materials/{material_id}")
-def delete_material(material_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
-    """Delete a study material."""
-    cur = conn.execute("DELETE FROM materials WHERE id = ?", (material_id,))
-    conn.commit()
-    if cur.rowcount == 0:
+def delete_material(
+    material_id: int,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Delete a study material and clean up its stored file."""
+    row = conn.execute("SELECT file_path, title FROM materials WHERE id = ?", (material_id,)).fetchone()
+    if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Material not found.")
+    conn.execute("DELETE FROM materials WHERE id = ?", (material_id,))
+    log_audit_event(conn, admin["id"], "delete_material", "material", material_id, row["title"])
+    conn.commit()
+    if row["file_path"]:
+        delete_bytes(row["file_path"])
     return {"message": "Material deleted."}
 
 
@@ -752,12 +771,20 @@ async def update_assessment(
 
 
 @router.delete("/assessments/{assessment_id}")
-def delete_assessment(assessment_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
-    """Delete an assessment and its questions/attempts."""
-    cur = conn.execute("DELETE FROM assessments WHERE id = ?", (assessment_id,))
-    conn.commit()
-    if cur.rowcount == 0:
+def delete_assessment(
+    assessment_id: int,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Delete an assessment, its questions/attempts, and clean up its QR file."""
+    row = conn.execute("SELECT qr_image_path, title FROM assessments WHERE id = ?", (assessment_id,)).fetchone()
+    if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found.")
+    conn.execute("DELETE FROM assessments WHERE id = ?", (assessment_id,))
+    log_audit_event(conn, admin["id"], "delete_assessment", "assessment", assessment_id, row["title"])
+    conn.commit()
+    if row["qr_image_path"]:
+        delete_bytes(row["qr_image_path"])
     return {"message": "Assessment deleted."}
 
 
@@ -921,6 +948,14 @@ def review_payment(
            WHERE id = ?""",
         (new_status, payload.admin_note.strip(), admin["id"], utc_now_iso(), payment_id),
     )
+    log_audit_event(
+        conn,
+        admin["id"],
+        f"payment_{new_status}",
+        "mock_payment",
+        payment_id,
+        f"student_id={row['student_id']} assessment_id={row['assessment_id']} utr={row['utr_number']}",
+    )
     conn.commit()
     return {
         "status": new_status,
@@ -937,6 +972,20 @@ def list_enquiries(conn: sqlite3.Connection = Depends(get_db)) -> dict:
     """List public admission/demo enquiries."""
     rows = conn.execute("SELECT * FROM enquiries ORDER BY id DESC").fetchall()
     return {"enquiries": [dict(r) for r in rows]}
+
+
+@router.get("/audit-logs")
+def list_audit_logs(limit: int = 100, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List recent privileged admin audit log entries."""
+    safe_limit = max(1, min(int(limit), 500))
+    rows = conn.execute(
+        """SELECT al.*, u.email AS actor_email
+           FROM audit_logs al
+           LEFT JOIN users u ON u.id = al.actor_id
+           ORDER BY al.id DESC LIMIT ?""",
+        (safe_limit,),
+    ).fetchall()
+    return {"audit_logs": [dict(r) for r in rows]}
 
 
 @router.get("/site-content")
@@ -956,7 +1005,11 @@ def get_site_content(conn: sqlite3.Connection = Depends(get_db)) -> dict:
 
 
 @router.put("/settings")
-def update_site_settings(payload: SiteSettingsUpdate, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+def update_site_settings(
+    payload: SiteSettingsUpdate,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
     """Update Campus address, timings, helpline phone/WhatsApp/email, and announcement banner."""
     conn.execute(
         """UPDATE site_settings
@@ -974,6 +1027,7 @@ def update_site_settings(payload: SiteSettingsUpdate, conn: sqlite3.Connection =
             payload.timings.strip(),
         ),
     )
+    log_audit_event(conn, admin["id"], "update_settings", "site_settings", 1)
     conn.commit()
     return {"message": "Campus & Helpline settings updated!"}
 
@@ -987,9 +1041,12 @@ async def update_teacher_profile(
     teacher_bio: str = Form(...),
     teacher_achievements_json: str = Form("[]"),
     photo: Optional[UploadFile] = File(default=None),
+    admin: dict = Depends(require_admin),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Update the solo educator's bio, achievements list, and optional photo."""
+    old_row = conn.execute("SELECT teacher_photo_path FROM site_settings WHERE id = 1").fetchone()
+    old_photo_path = old_row["teacher_photo_path"] if old_row else ""
     try:
         parsed = json.loads(teacher_achievements_json or "[]")
         achievements = [str(x).strip() for x in parsed if str(x).strip()]
@@ -1012,13 +1069,17 @@ async def update_teacher_profile(
         teacher_bio.strip(),
         json.dumps(achievements),
     ]
+    new_photo_path = ""
     if photo and photo.filename:
-        photo_path, _ = await save_upload_file(photo, "teacher", ALLOWED_IMAGE_EXTS)
+        new_photo_path, _ = await save_upload_file(photo, "teacher", ALLOWED_IMAGE_EXTS)
         updates.append("teacher_photo_path = ?")
-        params.append(photo_path)
+        params.append(new_photo_path)
 
     conn.execute(f"UPDATE site_settings SET {', '.join(updates)} WHERE id = 1", params)
+    log_audit_event(conn, admin["id"], "update_teacher_profile", "site_settings", 1)
     conn.commit()
+    if new_photo_path and old_photo_path and old_photo_path != new_photo_path:
+        delete_bytes(old_photo_path)
     return {"message": "Teacher Bio & Achievements updated!"}
 
 

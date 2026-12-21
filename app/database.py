@@ -30,6 +30,7 @@ _TABLES_WITH_ID = {
     "mentors",
     "track_records",
     "otp_codes",
+    "audit_logs",
 }
 
 
@@ -432,8 +433,20 @@ CREATE TABLE IF NOT EXISTS otp_codes (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id INTEGER,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL DEFAULT '',
+    details TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_rate_limits_key_time ON rate_limits (key, created_at);
 CREATE INDEX IF NOT EXISTS idx_otp_codes_lookup ON otp_codes (LOWER(email), purpose, consumed);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_mock_payments_active_utr ON mock_payments (LOWER(utr_number)) WHERE status IN ('pending', 'approved');
 CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_active ON attempts (student_id, assessment_id) WHERE status = 'in_progress';
 """

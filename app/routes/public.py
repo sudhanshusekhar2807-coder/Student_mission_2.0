@@ -200,8 +200,12 @@ def submit_enquiry(
 def _issue_otp(conn: sqlite3.Connection, email: str, purpose: str) -> str:
     """Invalidate previous unconsumed OTPs for (email, purpose) and store a newly generated hashed OTP."""
     norm_email = email.strip().lower()
+    now_ts = int(time.time())
     code = f"{secrets.randbelow(1_000_000):06d}"
-    expires_at = int(time.time()) + OTP_TTL_SECONDS
+    expires_at = now_ts + OTP_TTL_SECONDS
+    # Opportunistic pruning keeps otp_codes and rate_limits bounded on serverless DBs
+    conn.execute("DELETE FROM otp_codes WHERE expires_at < ?", (now_ts - 86400,))
+    conn.execute("DELETE FROM rate_limits WHERE created_at < ?", (now_ts - 86400,))
     conn.execute(
         "UPDATE otp_codes SET consumed = 1 WHERE LOWER(email) = ? AND purpose = ? AND consumed = 0",
         (norm_email, purpose),
@@ -281,6 +285,11 @@ def send_register_otp(
     ip = get_client_ip(request)
     ip_key = f"otp:reg:ip:{ip}"
     email_key = f"otp:reg:em:{email}"
+    global_key = "otp:global:day"
+    check_rate_limit_db(
+        conn, global_key, max_attempts=250, window_seconds=86400,
+        detail="Daily email OTP limit reached. Please try again tomorrow or contact Admin.",
+    )
     check_rate_limit_db(
         conn, ip_key, max_attempts=8, window_seconds=600,
         detail="Too many OTP requests from this network. Please try again in 10 minutes.",
@@ -295,6 +304,7 @@ def send_register_otp(
 
     code = _issue_otp(conn, email, "register")
     delivered = send_otp_email(email, code, purpose="register", recipient_name=payload.name.strip())
+    record_rate_limit_hit_db(conn, global_key, window_seconds=86400)
     record_rate_limit_hit_db(conn, ip_key, window_seconds=600)
     record_rate_limit_hit_db(conn, email_key, window_seconds=600)
 
@@ -367,6 +377,11 @@ def send_forgot_password_otp(
     ip = get_client_ip(request)
     ip_key = f"otp:rst:ip:{ip}"
     email_key = f"otp:rst:em:{email}"
+    global_key = "otp:global:day"
+    check_rate_limit_db(
+        conn, global_key, max_attempts=250, window_seconds=86400,
+        detail="Daily email OTP limit reached. Please try again tomorrow or contact Admin.",
+    )
     check_rate_limit_db(
         conn, ip_key, max_attempts=10, window_seconds=600,
         detail="Too many reset requests from this network. Please try again in 10 minutes.",
@@ -387,6 +402,7 @@ def send_forgot_password_otp(
 
     code = _issue_otp(conn, email, "reset_password")
     delivered = send_otp_email(email, code, purpose="reset_password", recipient_name=row["name"])
+    record_rate_limit_hit_db(conn, global_key, window_seconds=86400)
     resp: dict = {"message": generic_msg}
     if not delivered and not is_production() and os.environ.get("SM_ALLOW_DEV_OTP", "").lower() in ("true", "1", "yes"):
         resp["dev_otp"] = code
@@ -403,18 +419,18 @@ def reset_password_with_otp(
     if not _EMAIL_RE.match(email):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid email address.")
 
-    _consume_and_verify_otp(conn, email, "reset_password", payload.otp_code)
-
     row = conn.execute("SELECT id, role, is_active, token_version FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
-    if not row or not row["is_active"]:
-        conn.commit()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired OTP.")
-    if payload.expected_role and row["role"] != payload.expected_role:
-        conn.commit()
+    if row and row["is_active"] and payload.expected_role and row["role"] != payload.expected_role:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Please use the matching portal to reset this account's password.",
         )
+
+    _consume_and_verify_otp(conn, email, "reset_password", payload.otp_code)
+
+    if not row or not row["is_active"]:
+        conn.commit()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired OTP.")
 
     next_tv = int(row["token_version"] or 1) + 1
     conn.execute(
@@ -457,7 +473,7 @@ def login(
     check_rate_limit_db(
         conn,
         acct_rate_key,
-        max_attempts=20,
+        max_attempts=50,
         window_seconds=900,
         detail="Too many failed login attempts for this account. Please try again in 15 minutes.",
     )

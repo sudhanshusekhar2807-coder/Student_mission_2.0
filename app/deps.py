@@ -17,7 +17,7 @@ from app.database import get_db, utc_now_iso
 from app.storage import get_bytes, put_bytes
 
 ALLOWED_MATERIAL_EXTS = {".pdf", ".txt", ".doc", ".docx", ".ppt", ".pptx", ".png", ".jpg", ".jpeg"}
-ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
+ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_PAYMENT_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_LINK_TABLES = {
     "notice_groups": "notice_id",
@@ -74,6 +74,22 @@ def validate_external_url(url: str) -> str:
             detail="External resource URL must start with http:// or https://.",
         )
     return cleaned
+
+
+def log_audit_event(
+    conn: Any,
+    actor_id: Optional[int],
+    action: str,
+    target_type: str,
+    target_id: Any = "",
+    details: str = "",
+) -> None:
+    """Record a privileged action in the audit_logs table."""
+    conn.execute(
+        """INSERT INTO audit_logs (actor_id, action, target_type, target_id, details, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (actor_id, action, target_type, str(target_id), (details or "")[:500], utc_now_iso()),
+    )
 
 
 def get_optional_user(

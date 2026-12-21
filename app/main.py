@@ -48,19 +48,7 @@ if allowed_origins:
     )
 
 
-@app.middleware("http")
-async def add_security_headers(request: Request, call_next):
-    # CSRF defense-in-depth: reject cross-origin state-changing API calls
-    if request.url.path.startswith("/api/") and request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        origin = request.headers.get("origin", "").strip()
-        if origin:
-            origin_netloc = urlparse(origin).netloc.lower()
-            allowed_hosts = {request.url.netloc.lower(), request.headers.get("host", "").lower()}
-            allowed_hosts.update(urlparse(o).netloc.lower() for o in allowed_origins)
-            if origin_netloc and origin_netloc not in allowed_hosts:
-                return JSONResponse({"detail": "Cross-origin request blocked."}, status_code=403)
-
-    response = await call_next(request)
+def _apply_security_headers(response: JSONResponse, path: str) -> None:
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -73,8 +61,26 @@ async def add_security_headers(request: Request, call_next):
     )
     if prod:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-    if request.url.path.startswith("/api/"):
+    if path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    # CSRF defense-in-depth: reject cross-origin state-changing API calls
+    if request.url.path.startswith("/api/") and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("origin", "").strip()
+        if origin:
+            origin_netloc = urlparse(origin).netloc.lower()
+            allowed_hosts = {request.url.netloc.lower(), request.headers.get("host", "").lower()}
+            allowed_hosts.update(urlparse(o).netloc.lower() for o in allowed_origins)
+            if origin_netloc and origin_netloc not in allowed_hosts:
+                blocked = JSONResponse({"detail": "Cross-origin request blocked."}, status_code=403)
+                _apply_security_headers(blocked, request.url.path)
+                return blocked
+
+    response = await call_next(request)
+    _apply_security_headers(response, request.url.path)
     return response
 
 
