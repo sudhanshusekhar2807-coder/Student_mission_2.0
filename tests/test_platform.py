@@ -618,5 +618,108 @@ def test_login_expected_role_blocks_cross_portal_login(client: TestClient) -> No
     assert ok_adm.json()["user"]["role"] == "admin"
 
 
+def test_security_audit_hardening_fixes(client: TestClient) -> None:
+    from app.deps import ALLOWED_LINK_TABLES, student_can_access
+
+    # 1. CSP & Permissions-Policy headers
+    home = client.get("/")
+    assert "Content-Security-Policy" in home.headers
+    assert "script-src 'self'" in home.headers["Content-Security-Policy"]
+    assert home.headers.get("Permissions-Policy") == "camera=(), microphone=(), geolocation=()"
+
+    # 2. Cross-origin CSRF Origin check blocks untrusted origins on state-changing API calls
+    csrf_res = client.post(
+        "/api/public/enquiries",
+        headers={"Origin": "https://evil.example.com"},
+        json={"name": "Bad", "phone": "9876543210", "target_program": "Foundation", "mode": "Offline"},
+    )
+    assert csrf_res.status_code == 403
+
+    # 3. Registration email & 8-char password enforcement
+    bad_email = client.post(
+        "/api/auth/register",
+        json={"name": "Bad Email", "email": "not-an-email", "phone": "9876543210", "password": "StrongPassword1"},
+    )
+    assert bad_email.status_code == 400
+    short_pw = client.post(
+        "/api/auth/register",
+        json={"name": "Short Pw", "email": "shortpw@example.com", "phone": "9876543210", "password": "short"},
+    )
+    assert short_pw.status_code == 422
+
+    # 4. Session revocation on logout & password change (token_version)
+    _login(client, "student@studentmission.in", "Student@123")
+    old_cookie = client.cookies.get("sm_session")
+    assert old_cookie
+    chg = client.post(
+        "/api/auth/change-password",
+        json={"current_password": "Student@123", "new_password": "RotatedPassword!9"},
+    )
+    assert chg.status_code == 200
+    # Current client still authenticated via rotated cookie
+    assert client.get("/api/auth/me").json()["user"] is not None
+    # Replay of old cookie must fail
+    client.cookies.clear()
+    client.cookies.set("sm_session", old_cookie)
+    assert client.get("/api/auth/me").json()["user"] is None
+    # Login with new password, then logout revokes that token too
+    client.cookies.clear()
+    _login(client, "student@studentmission.in", "RotatedPassword!9")
+    revoked_cookie = client.cookies.get("sm_session")
+    client.post("/api/auth/logout")
+    client.cookies.clear()
+    client.cookies.set("sm_session", revoked_cookie)
+    assert client.get("/api/auth/me").json()["user"] is None
+    client.cookies.clear()
+
+    # 5. Magic-byte upload validation rejects disguised non-PNG file
+    _login(client, "admin@studentmission.in", "Admin@123")
+    fake_png = client.post(
+        "/api/admin/assessments",
+        data={
+            "title": "Fake QR Test",
+            "description": "Reject fake PNG",
+            "type": "mock_test",
+            "time_limit_minutes": "10",
+            "negative_marking": "0",
+            "price_inr": "50",
+            "upi_id": "",
+            "target_all": "true",
+            "is_published": "true",
+        },
+        files={"qr_image": ("fake.png", b"NOT_A_REAL_PNG_FILE", "image/png")},
+    )
+    assert fake_png.status_code == 400
+
+    # 6. WhatsApp validation rejects non-digits / too short
+    bad_wa = client.put(
+        "/api/admin/settings",
+        json={
+            "institute_name": "Student Mission 2.0",
+            "tagline": "Test tagline",
+            "announcement_text": "",
+            "phone": "+91 98000 00001",
+            "whatsapp": "abc-not-a-number",
+            "email": "admissions@studentmission.in",
+            "address": "Main Road Campus",
+            "timings": "Mon-Sat 8-6",
+        },
+    )
+    assert bad_wa.status_code == 422
+
+    # 7. Internal link table allowlist blocks arbitrary identifiers
+    assert "notice_groups" in ALLOWED_LINK_TABLES
+    with pytest.raises(ValueError):
+        student_can_access(None, 1, 0, "users; DROP TABLE users;--", "id", 1)
+
+    # 8. DB-backed login rate limit triggers 429 after 10 failures
+    client.post("/api/auth/logout")
+    for _ in range(10):
+        r = client.post("/api/auth/login", json={"email": "victim@example.com", "password": "wrong"})
+        assert r.status_code == 401
+    blocked = client.post("/api/auth/login", json={"email": "victim@example.com", "password": "wrong"})
+    assert blocked.status_code == 429
+
+
 
 

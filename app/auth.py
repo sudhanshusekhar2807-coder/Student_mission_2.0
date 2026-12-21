@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import Cookie, Depends, HTTPException, Request, Response, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -36,6 +36,47 @@ def is_cookie_secure() -> bool:
     if raw in ("false", "0", "no"):
         return False
     return is_production()
+
+
+def get_client_ip(request: Request) -> str:
+    """Return best trusted client IP for rate limiting behind Vercel/reverse proxies."""
+    for header in ("x-vercel-forwarded-for", "cf-connecting-ip", "x-real-ip", "x-forwarded-for"):
+        raw = request.headers.get(header, "").strip()
+        if raw:
+            return raw.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def check_rate_limit_db(
+    conn: Any,
+    key: str,
+    max_attempts: int = _MAX_FAILED_ATTEMPTS,
+    window_seconds: int = _LOGIN_WINDOW_SECONDS,
+    detail: str = "Too many failed login attempts. Please try again in 5 minutes.",
+) -> None:
+    """Enforce persistent DB-backed rate limiting across serverless cold starts."""
+    cutoff = int(time.time()) - window_seconds
+    count = conn.execute(
+        "SELECT COUNT(*) FROM rate_limits WHERE key = ? AND created_at >= ?",
+        (key, cutoff),
+    ).fetchone()[0]
+    if int(count) >= max_attempts:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
+
+
+def record_rate_limit_hit_db(conn: Any, key: str, window_seconds: int = _LOGIN_WINDOW_SECONDS) -> None:
+    """Record a rate-limit hit and opportunistically prune expired rows for the key."""
+    now_ts = int(time.time())
+    cutoff = now_ts - window_seconds
+    conn.execute("DELETE FROM rate_limits WHERE key = ? AND created_at < ?", (key, cutoff))
+    conn.execute("INSERT INTO rate_limits (key, created_at) VALUES (?, ?)", (key, now_ts))
+    conn.commit()
+
+
+def clear_rate_limit_db(conn: Any, key: str) -> None:
+    """Reset persisted rate-limit hits for a key."""
+    conn.execute("DELETE FROM rate_limits WHERE key = ?", (key,))
+    conn.commit()
 
 
 def check_login_rate_limit(key: str) -> None:
@@ -114,9 +155,9 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(computed, expected_digest)
 
 
-def create_session_token(user_id: int, role: str) -> str:
-    """Serialize user id and role into a signed token."""
-    return _get_serializer().dumps({"uid": user_id, "role": role})
+def create_session_token(user_id: int, role: str, token_version: int = 1) -> str:
+    """Serialize user id, role, and token version into a signed token."""
+    return _get_serializer().dumps({"uid": user_id, "role": role, "tv": int(token_version)})
 
 
 def decode_session_token(token: str) -> Optional[dict]:
@@ -130,9 +171,9 @@ def decode_session_token(token: str) -> Optional[dict]:
         return None
 
 
-def set_session_cookie(response: Response, user_id: int, role: str) -> None:
+def set_session_cookie(response: Response, user_id: int, role: str, token_version: int = 1) -> None:
     """Attach HTTP-only signed session cookie to response."""
-    token = create_session_token(user_id, role)
+    token = create_session_token(user_id, role, token_version=token_version)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=token,
@@ -148,7 +189,7 @@ def clear_session_cookie(response: Response) -> None:
     response.delete_cookie(key=SESSION_COOKIE_NAME, secure=is_cookie_secure(), samesite="lax")
 
 
-def fetch_user_from_cookie(conn: sqlite3.Connection, session_token: Optional[str]) -> Optional[dict]:
+def fetch_user_from_cookie(conn: Any, session_token: Optional[str]) -> Optional[dict]:
     """Return active user record for a valid session cookie, or None."""
     if not session_token:
         return None
@@ -156,9 +197,15 @@ def fetch_user_from_cookie(conn: sqlite3.Connection, session_token: Optional[str
     if not payload:
         return None
     row = conn.execute(
-        "SELECT id, name, email, phone, role, is_active, created_at FROM users WHERE id = ?",
+        "SELECT id, name, email, phone, role, is_active, token_version, created_at FROM users WHERE id = ?",
         (payload["uid"],),
     ).fetchone()
     if not row or not row["is_active"]:
         return None
-    return dict(row)
+    db_tv = int(row["token_version"] or 1)
+    tok_tv = int(payload.get("tv", 1))
+    if tok_tv != db_tv:
+        return None
+    user_dict = dict(row)
+    user_dict.pop("token_version", None)
+    return user_dict

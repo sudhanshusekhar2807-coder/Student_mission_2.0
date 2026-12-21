@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import Optional
 
@@ -10,12 +11,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
 from app.auth import (
-    check_login_rate_limit,
-    clear_failed_logins,
+    check_rate_limit_db,
+    clear_rate_limit_db,
     clear_session_cookie,
+    get_client_ip,
     hash_password,
     is_production,
-    record_failed_login,
+    record_rate_limit_hit_db,
     set_session_cookie,
     verify_password,
 )
@@ -23,13 +25,14 @@ from app.database import get_db, utc_now_iso
 from app.deps import get_current_user, get_optional_user, get_student_group_ids, serve_stored_file
 
 router = APIRouter(prefix="/api", tags=["public"])
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=100)
     email: str = Field(..., min_length=5, max_length=120)
     phone: str = Field(..., min_length=8, max_length=20)
-    password: str = Field(..., min_length=6, max_length=100)
+    password: str = Field(..., min_length=8, max_length=100)
     requested_group_id: Optional[int] = None
 
 
@@ -141,38 +144,65 @@ def get_teacher_photo(conn: sqlite3.Connection = Depends(get_db)) -> Response:
 
 
 @router.post("/public/enquiries", status_code=status.HTTP_201_CREATED)
-def submit_enquiry(payload: EnquiryRequest, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+def submit_enquiry(
+    payload: EnquiryRequest,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
     """Store a public demo class or admission enquiry."""
+    ip = get_client_ip(request)
+    enq_key = f"enq:{ip}"
+    check_rate_limit_db(
+        conn,
+        enq_key,
+        max_attempts=10,
+        window_seconds=3600,
+        detail="Too many enquiries submitted from this network. Please try again later.",
+    )
     now = utc_now_iso()
     cur = conn.execute(
         "INSERT INTO enquiries (name, phone, target_program, mode, message, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (payload.name.strip(), payload.phone.strip(), payload.target_program.strip(), payload.mode.strip(), payload.message.strip(), now),
     )
     conn.commit()
+    record_rate_limit_hit_db(conn, enq_key, window_seconds=3600)
     return {"id": cur.lastrowid, "message": "Enquiry submitted! Our academic counselor will reach out shortly."}
 
 
 @router.post("/auth/register", status_code=status.HTTP_201_CREATED)
 def register_student(
     payload: RegisterRequest,
+    request: Request,
     response: Response,
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Register a new student account (admin controls restricted group assignments; optional initial batch request)."""
+    ip = get_client_ip(request)
+    reg_key = f"reg:{ip}"
+    check_rate_limit_db(
+        conn,
+        reg_key,
+        max_attempts=8,
+        window_seconds=3600,
+        detail="Too many accounts created from this network. Please try again later.",
+    )
     email = payload.email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid email address.")
     existing = conn.execute("SELECT id FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists.")
 
     now = utc_now_iso()
     cur = conn.execute(
-        "INSERT INTO users (name, email, phone, password_hash, role, is_active, created_at) VALUES (?, ?, ?, ?, 'student', 1, ?)",
+        "INSERT INTO users (name, email, phone, password_hash, role, is_active, token_version, created_at) VALUES (?, ?, ?, ?, 'student', 1, 1, ?)",
         (payload.name.strip(), email, payload.phone.strip(), hash_password(payload.password), now),
     )
     student_id = cur.lastrowid
     conn.commit()
+    record_rate_limit_hit_db(conn, reg_key, window_seconds=3600)
 
-    set_session_cookie(response, student_id, "student")
+    set_session_cookie(response, student_id, "student", token_version=1)
     return {
         "user": {
             "id": student_id,
@@ -201,14 +231,28 @@ def login(
 ) -> dict:
     """Authenticate an admin or student and set session cookie."""
     email = payload.email.strip().lower()
-    forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    client_ip = forwarded_for or (request.client.host if request.client else "unknown")
-    rate_key = f"{client_ip}:{email}"
-    check_login_rate_limit(rate_key)
+    client_ip = get_client_ip(request)
+    ip_rate_key = f"login:ip:{client_ip}:{email}"
+    acct_rate_key = f"login:acct:{email}"
+    check_rate_limit_db(
+        conn,
+        ip_rate_key,
+        max_attempts=10,
+        window_seconds=900,
+        detail="Too many failed login attempts. Please try again in 15 minutes.",
+    )
+    check_rate_limit_db(
+        conn,
+        acct_rate_key,
+        max_attempts=20,
+        window_seconds=900,
+        detail="Too many failed login attempts for this account. Please try again in 15 minutes.",
+    )
 
     row = conn.execute("SELECT * FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
     if not row or not verify_password(payload.password, row["password_hash"]):
-        record_failed_login(rate_key)
+        record_rate_limit_hit_db(conn, ip_rate_key, window_seconds=900)
+        record_rate_limit_hit_db(conn, acct_rate_key, window_seconds=900)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
     if not row["is_active"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account has been deactivated by Admin.")
@@ -223,8 +267,10 @@ def login(
             detail="This is a Student account. Please sign in at the Student Portal instead.",
         )
 
-    clear_failed_logins(rate_key)
-    set_session_cookie(response, int(row["id"]), row["role"])
+    clear_rate_limit_db(conn, ip_rate_key)
+    clear_rate_limit_db(conn, acct_rate_key)
+    token_version = int(row["token_version"] or 1)
+    set_session_cookie(response, int(row["id"]), row["role"], token_version=token_version)
     group_ids = get_student_group_ids(conn, int(row["id"])) if row["role"] == "student" else []
     return {
         "user": {
@@ -241,24 +287,37 @@ def login(
 @router.post("/auth/change-password")
 def change_password(
     payload: ChangePasswordRequest,
+    response: Response,
     user: dict = Depends(get_current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Allow signed-in Admin or Student to rotate their password."""
-    row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
+    """Allow signed-in Admin or Student to rotate their password and revoke old sessions."""
+    row = conn.execute("SELECT password_hash, token_version FROM users WHERE id = ?", (user["id"],)).fetchone()
     if not row or not verify_password(payload.current_password, row["password_hash"]):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect.")
+    next_tv = int(row["token_version"] or 1) + 1
     conn.execute(
-        "UPDATE users SET password_hash = ? WHERE id = ?",
-        (hash_password(payload.new_password), user["id"]),
+        "UPDATE users SET password_hash = ?, token_version = ? WHERE id = ?",
+        (hash_password(payload.new_password), next_tv, user["id"]),
     )
     conn.commit()
+    set_session_cookie(response, int(user["id"]), user["role"], token_version=next_tv)
     return {"message": "Password updated successfully!"}
 
 
 @router.post("/auth/logout")
-def logout(response: Response) -> dict:
-    """Clear current user session."""
+def logout(
+    response: Response,
+    user: Optional[dict] = Depends(get_optional_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Revoke current session token server-side and clear session cookie."""
+    if user:
+        conn.execute(
+            "UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = ?",
+            (user["id"],),
+        )
+        conn.commit()
     clear_session_cookie(response)
     return {"message": "Logged out."}
 

@@ -211,6 +211,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('admin', 'student')),
     is_active INTEGER NOT NULL DEFAULT 1,
+    token_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
 
@@ -413,6 +414,15 @@ CREATE TABLE IF NOT EXISTS track_records (
     description TEXT NOT NULL,
     is_active INTEGER NOT NULL DEFAULT 1
 );
+
+CREATE TABLE IF NOT EXISTS rate_limits (
+    key TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rate_limits_key_time ON rate_limits (key, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mock_payments_active_utr ON mock_payments (LOWER(utr_number)) WHERE status IN ('pending', 'approved');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_active ON attempts (student_id, assessment_id) WHERE status = 'in_progress';
 """
 
 POSTGRES_SCHEMA_SQL = (
@@ -459,8 +469,12 @@ def init_db() -> None:
             # Transaction-level lock works safely with Supabase Transaction Pooler (PgBouncer port 6543)
             conn.execute("SELECT pg_advisory_xact_lock(202602)")
             conn.executescript(POSTGRES_SCHEMA_SQL)
+            conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1")
         else:
             conn.executescript(SQLITE_SCHEMA_SQL)
+            user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "token_version" not in user_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
 
         now = utc_now_iso()
 

@@ -5,15 +5,17 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import sqlite3
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.database import get_db, utc_now_iso
 from app.deps import (
     ALLOWED_IMAGE_EXTS,
+    ALLOWED_LINK_TABLES,
     ALLOWED_MATERIAL_EXTS,
     MAX_UPLOAD_BYTES,
     require_admin,
@@ -84,10 +86,18 @@ class SiteSettingsUpdate(BaseModel):
     tagline: str = Field(..., min_length=2, max_length=250)
     announcement_text: str = Field(default="", max_length=300)
     phone: str = Field(..., min_length=6, max_length=40)
-    whatsapp: str = Field(..., min_length=8, max_length=30)
+    whatsapp: str = Field(..., min_length=10, max_length=30)
     email: str = Field(..., min_length=5, max_length=120)
     address: str = Field(..., min_length=4, max_length=250)
     timings: str = Field(..., min_length=3, max_length=120)
+
+    @field_validator("whatsapp")
+    @classmethod
+    def normalize_whatsapp(cls, value: str) -> str:
+        digits = re.sub(r"\D", "", value or "")
+        if not (10 <= len(digits) <= 15):
+            raise ValueError("WhatsApp number must contain 10 to 15 digits.")
+        return digits
 
 
 class MentorInput(BaseModel):
@@ -126,6 +136,8 @@ def _sync_target_groups(
     target_all: bool,
     group_ids: list[int],
 ) -> None:
+    if ALLOWED_LINK_TABLES.get(link_table) != fk_col:
+        raise ValueError(f"Unsupported link table mapping: {link_table}.{fk_col}")
     conn.execute(f"DELETE FROM {link_table} WHERE {fk_col} = ?", (item_id,))
     if target_all:
         return
@@ -144,6 +156,8 @@ def _sync_target_groups(
 
 
 def _fetch_group_map(conn: sqlite3.Connection, link_table: str, fk_col: str) -> dict[int, list[dict]]:
+    if ALLOWED_LINK_TABLES.get(link_table) != fk_col:
+        raise ValueError(f"Unsupported link table mapping: {link_table}.{fk_col}")
     rows = conn.execute(
         f"""SELECT lg.{fk_col} AS item_id, g.id, g.name
             FROM {link_table} lg

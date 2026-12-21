@@ -19,12 +19,47 @@ from app.storage import get_bytes, put_bytes
 ALLOWED_MATERIAL_EXTS = {".pdf", ".txt", ".doc", ".docx", ".ppt", ".pptx", ".png", ".jpg", ".jpeg"}
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
 ALLOWED_PAYMENT_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+ALLOWED_LINK_TABLES = {
+    "notice_groups": "notice_id",
+    "material_groups": "material_id",
+    "assessment_groups": "assessment_id",
+    "student_groups": "student_id",
+}
 MAX_UPLOAD_BYTES = int(
     os.environ.get(
         "SM_MAX_UPLOAD_BYTES",
         str(4 * 1024 * 1024 if os.environ.get("VERCEL") else 10 * 1024 * 1024),
     )
 )
+
+
+def _validate_file_signature(ext: str, data: bytes) -> None:
+    """Verify leading magic bytes / basic content safety match the claimed extension."""
+    if ext == ".png":
+        ok = data.startswith(b"\x89PNG\r\n\x1a\n")
+    elif ext in (".jpg", ".jpeg"):
+        ok = data.startswith(b"\xff\xd8\xff")
+    elif ext == ".webp":
+        ok = len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    elif ext == ".pdf":
+        ok = data.startswith(b"%PDF-")
+    elif ext in (".docx", ".pptx"):
+        ok = data.startswith(b"PK\x03\x04")
+    elif ext in (".doc", ".ppt"):
+        ok = data.startswith(b"\xd0\xcf\x11\xe0")
+    elif ext == ".svg":
+        head = data[:2048].decode("utf-8", errors="ignore").lower()
+        body_lower = data.decode("utf-8", errors="ignore").lower()
+        ok = "<svg" in head and "<script" not in body_lower and "javascript:" not in body_lower
+    elif ext == ".txt":
+        ok = b"\x00" not in data[:1024]
+    else:
+        ok = True
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Uploaded file content does not match the '{ext}' file type or contains unsafe markup.",
+        )
 
 
 def validate_external_url(url: str) -> str:
@@ -85,6 +120,8 @@ def student_can_access(
     item_id: int,
 ) -> bool:
     """Check whether a student can access an item targeted to all or specific groups."""
+    if ALLOWED_LINK_TABLES.get(link_table) != fk_column:
+        raise ValueError(f"Unsupported link table mapping: {link_table}.{fk_column}")
     if int(target_all) == 1:
         return True
     row = conn.execute(
@@ -120,6 +157,7 @@ async def save_upload_file(
     if len(data) > max_bytes:
         limit_mb = max(1, round(max_bytes / (1024 * 1024), 1))
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"File exceeds {limit_mb} MB size limit.")
+    _validate_file_signature(ext, data)
 
     safe_name = f"{uuid.uuid4().hex}{ext}"
     relative_path = f"{subdir}/{safe_name}"

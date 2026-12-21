@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -49,10 +50,27 @@ if allowed_origins:
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    # CSRF defense-in-depth: reject cross-origin state-changing API calls
+    if request.url.path.startswith("/api/") and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("origin", "").strip()
+        if origin:
+            origin_netloc = urlparse(origin).netloc.lower()
+            allowed_hosts = {request.url.netloc.lower(), request.headers.get("host", "").lower()}
+            allowed_hosts.update(urlparse(o).netloc.lower() for o in allowed_origins)
+            if origin_netloc and origin_netloc not in allowed_hosts:
+                return JSONResponse({"detail": "Cross-origin request blocked."}, status_code=403)
+
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
+    )
     if prod:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     if request.url.path.startswith("/api/"):

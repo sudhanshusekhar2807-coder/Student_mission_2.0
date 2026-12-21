@@ -230,13 +230,22 @@ async def submit_mock_payment(
         )
 
     screenshot_path, _ = await save_upload_file(screenshot, "payments", ALLOWED_PAYMENT_IMAGE_EXTS)
-    cur = conn.execute(
-        """INSERT INTO mock_payments
-           (student_id, assessment_id, amount_inr, utr_number, screenshot_path, status, created_at)
-           VALUES (?, ?, ?, ?, ?, 'pending', ?)""",
-        (sid, assessment_id, int(test_row["price_inr"]), utr, screenshot_path, utc_now_iso()),
-    )
-    conn.commit()
+    try:
+        cur = conn.execute(
+            """INSERT INTO mock_payments
+               (student_id, assessment_id, amount_inr, utr_number, screenshot_path, status, created_at)
+               VALUES (?, ?, ?, ?, ?, 'pending', ?)""",
+            (sid, assessment_id, int(test_row["price_inr"]), utr, screenshot_path, utc_now_iso()),
+        )
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        if "IntegrityError" in type(exc).__name__ or "UniqueViolation" in type(exc).__name__:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This Transaction / UTR ID has already been submitted. Please verify your UTR.",
+            )
+        raise
     return {
         "payment_id": cur.lastrowid,
         "status": "pending",
@@ -348,13 +357,24 @@ def start_assessment(
 
     now = datetime.now(timezone.utc)
     expires = now + timedelta(minutes=int(assessment["time_limit_minutes"]))
-    cur = conn.execute(
-        """INSERT INTO attempts (student_id, assessment_id, started_at, expires_at, status)
-           VALUES (?, ?, ?, ?, 'in_progress')""",
-        (sid, assessment_id, now.isoformat(), expires.isoformat()),
-    )
-    conn.commit()
-    new_attempt = dict(conn.execute("SELECT * FROM attempts WHERE id = ?", (cur.lastrowid,)).fetchone())
+    try:
+        cur = conn.execute(
+            """INSERT INTO attempts (student_id, assessment_id, started_at, expires_at, status)
+               VALUES (?, ?, ?, ?, 'in_progress')""",
+            (sid, assessment_id, now.isoformat(), expires.isoformat()),
+        )
+        conn.commit()
+        new_attempt = dict(conn.execute("SELECT * FROM attempts WHERE id = ?", (cur.lastrowid,)).fetchone())
+    except Exception as exc:
+        conn.rollback()
+        if "IntegrityError" in type(exc).__name__ or "UniqueViolation" in type(exc).__name__:
+            existing = conn.execute(
+                "SELECT * FROM attempts WHERE student_id = ? AND assessment_id = ? AND status = 'in_progress' ORDER BY id DESC LIMIT 1",
+                (sid, assessment_id),
+            ).fetchone()
+            if existing:
+                return _build_attempt_payload(conn, dict(existing), include_answers_key=False)
+        raise
     return _build_attempt_payload(conn, new_attempt, include_answers_key=False)
 
 

@@ -210,7 +210,7 @@ async function init() {
     renderTrackRecords(data.track_records || []);
 
     if (data.institute) {
-      whatsappNumber = data.institute.whatsapp || whatsappNumber;
+      whatsappNumber = String(data.institute.whatsapp || whatsappNumber).replace(/\D/g, "") || "919800000001";
       if (data.institute.announcement_text) {
         const ann = document.getElementById("announcement-text");
         if (ann) ann.textContent = data.institute.announcement_text;
