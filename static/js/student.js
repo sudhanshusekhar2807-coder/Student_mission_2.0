@@ -1,4 +1,5 @@
 import { apiFetch, escapeHtml, formatDate, safeHttpUrl, showToast } from "/static/js/common.js";
+import { getTurnstileToken, isTurnstileActive, renderTurnstile, resetTurnstile } from "/static/js/turnstile.js";
 
 let dashboardData = null;
 let currentTab = "notices";
@@ -502,6 +503,7 @@ async function init() {
     loginForm.classList.remove("hidden");
     regForm.classList.add("hidden");
     forgotForm.classList.add("hidden");
+    renderTurnstile("ts-student-login", "student_login");
   });
   document.getElementById("auth-tab-register").addEventListener("click", () => {
     document.getElementById("auth-tab-register").classList.add("active");
@@ -509,6 +511,7 @@ async function init() {
     regForm.classList.remove("hidden");
     loginForm.classList.add("hidden");
     forgotForm.classList.add("hidden");
+    renderTurnstile("ts-register-otp", "register_otp");
   });
 
   document.getElementById("student-forgot-link").addEventListener("click", () => {
@@ -518,10 +521,12 @@ async function init() {
     fpStep1.classList.remove("hidden");
     fpStep2.classList.add("hidden");
     document.getElementById("stu-fp-email").value = document.getElementById("login-email").value.trim();
+    renderTurnstile("ts-student-forgot", "forgot_password_otp");
   });
   document.getElementById("stu-fp-back-btn").addEventListener("click", () => {
     forgotForm.classList.add("hidden");
     loginForm.classList.remove("hidden");
+    renderTurnstile("ts-student-login", "student_login");
   });
 
   // Portal nav
@@ -571,6 +576,12 @@ async function init() {
 
   loginForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const tsActive = await isTurnstileActive();
+    const tsToken = getTurnstileToken("ts-student-login");
+    if (tsActive && !tsToken) {
+      showToast("Please complete the Cloudflare verification check.", "error");
+      return;
+    }
     try {
       const res = await apiFetch("/api/auth/login", {
         method: "POST",
@@ -579,6 +590,7 @@ async function init() {
           email: document.getElementById("login-email").value.trim(),
           password: document.getElementById("login-password").value,
           expected_role: "student",
+          "cf-turnstile-response": tsToken,
         }),
       });
       if (res.user.role !== "student") {
@@ -589,6 +601,8 @@ async function init() {
       await loadDashboard(true);
     } catch (err) {
       showToast(err.message, "error");
+    } finally {
+      resetTurnstile("ts-student-login");
     }
   });
 
@@ -607,6 +621,12 @@ async function init() {
       showToast("Please accept the Terms & Conditions, Privacy Policy, and Data Usage Notice first.", "error");
       return;
     }
+    const tsActive = await isTurnstileActive();
+    const tsToken = getTurnstileToken("ts-register-otp");
+    if (tsActive && !tsToken) {
+      showToast("Please complete the Cloudflare verification check.", "error");
+      return;
+    }
     const prevText = triggerBtn ? triggerBtn.textContent : "";
     if (triggerBtn) {
       triggerBtn.disabled = true;
@@ -616,7 +636,10 @@ async function init() {
       const res = await apiFetch("/api/auth/register/send-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, phone, password, consent_accepted, guardian_consent }),
+        body: JSON.stringify({
+          name, email, phone, password, consent_accepted, guardian_consent,
+          "cf-turnstile-response": tsToken,
+        }),
       });
       document.getElementById("reg-otp-notice").textContent = res.message;
       regStep1.classList.add("hidden");
@@ -630,6 +653,8 @@ async function init() {
         triggerBtn.disabled = false;
         triggerBtn.textContent = prevText;
       }
+    } finally {
+      resetTurnstile("ts-register-otp");
     }
   };
 
@@ -689,6 +714,12 @@ async function init() {
       showToast("Enter your registered email address.", "error");
       return;
     }
+    const tsActive = await isTurnstileActive();
+    const tsToken = getTurnstileToken("ts-student-forgot");
+    if (tsActive && !tsToken) {
+      showToast("Please complete the Cloudflare verification check.", "error");
+      return;
+    }
     const prevText = triggerBtn ? triggerBtn.textContent : "";
     if (triggerBtn) {
       triggerBtn.disabled = true;
@@ -698,7 +729,7 @@ async function init() {
       const res = await apiFetch("/api/auth/forgot-password/send-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, expected_role: "student" }),
+        body: JSON.stringify({ email, expected_role: "student", "cf-turnstile-response": tsToken }),
       });
       document.getElementById("stu-fp-notice").textContent = res.message;
       fpStep1.classList.add("hidden");
@@ -712,6 +743,8 @@ async function init() {
         triggerBtn.disabled = false;
         triggerBtn.textContent = prevText;
       }
+    } finally {
+      resetTurnstile("ts-student-forgot");
     }
   };
 
@@ -753,6 +786,7 @@ async function init() {
     stopTimer();
     await apiFetch("/api/auth/logout", { method: "POST" });
     showAuth(true);
+    renderTurnstile("ts-student-login", "student_login");
   });
 
   // Check demo hint visibility (disabled in production)
@@ -773,9 +807,11 @@ async function init() {
       await loadDashboard(true);
     } else {
       showAuth(true);
+      renderTurnstile("ts-student-login", "student_login");
     }
   } catch {
     showAuth(true);
+    renderTurnstile("ts-student-login", "student_login");
   }
 }
 

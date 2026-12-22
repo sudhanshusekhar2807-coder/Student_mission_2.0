@@ -55,8 +55,10 @@ def _apply_security_headers(response: JSONResponse, path: str) -> None:
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     response.headers.setdefault(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' https://va.vercel-scripts.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://va.vercel-scripts.com; "
+        "default-src 'self'; script-src 'self' https://va.vercel-scripts.com https://challenges.cloudflare.com; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
+        "img-src 'self' data: https:; frame-src 'self' https://challenges.cloudflare.com; "
+        "connect-src 'self' https://va.vercel-scripts.com https://challenges.cloudflare.com; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
     )
     if prod:

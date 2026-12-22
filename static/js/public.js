@@ -1,4 +1,5 @@
 import { apiFetch, escapeHtml, formatDate, showToast } from "/static/js/common.js";
+import { getTurnstileToken, isTurnstileActive, renderTurnstile, resetTurnstile } from "/static/js/turnstile.js";
 
 let allCourses = [];
 let whatsappNumber = "919800000001";
@@ -231,6 +232,9 @@ async function init() {
     showToast(err.message, "error");
   }
 
+  // Render Turnstile on Demo/Admission Enquiry form
+  renderTurnstile("ts-enquiry", "enquiry");
+
   // Enquiry submission
   const form = document.getElementById("enquiry-form");
   form?.addEventListener("submit", async (e) => {
@@ -246,11 +250,18 @@ async function init() {
       return;
     }
 
+    const tsActive = await isTurnstileActive();
+    const tsToken = getTurnstileToken("ts-enquiry");
+    if (tsActive && !tsToken) {
+      showToast("Please complete the Cloudflare verification check.", "error");
+      return;
+    }
+
     try {
       const res = await apiFetch("/api/public/enquiries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, phone, target_program, mode, message }),
+        body: JSON.stringify({ name, phone, target_program, mode, message, "cf-turnstile-response": tsToken }),
       });
       const box = document.getElementById("enq-success");
       const text = document.getElementById("enq-success-text");
@@ -263,6 +274,8 @@ async function init() {
       showToast("Enquiry saved!", "success");
     } catch (err) {
       showToast(err.message, "error");
+    } finally {
+      resetTurnstile("ts-enquiry");
     }
   });
 }

@@ -11,7 +11,7 @@ import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth import (
     check_rate_limit_db,
@@ -29,6 +29,7 @@ from app.auth import (
 from app.database import get_db, utc_now_iso
 from app.deps import get_current_user, get_optional_user, get_student_group_ids, serve_stored_file
 from app.email_service import is_email_configured, send_otp_email
+from app.turnstile import get_turnstile_sitekey, is_turnstile_enabled, verify_turnstile_token
 
 router = APIRouter(prefix="/api", tags=["public"])
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -38,12 +39,15 @@ DPDP_POLICY_VERSION = "2026-12-22"
 
 
 class SendRegisterOtpRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     name: str = Field(..., min_length=2, max_length=100)
     email: str = Field(..., min_length=5, max_length=120)
     phone: str = Field(..., min_length=8, max_length=20)
     password: str = Field(..., min_length=8, max_length=100)
     consent_accepted: bool = False
     guardian_consent: bool = False
+    cf_turnstile_response: str = Field(default="", alias="cf-turnstile-response")
 
 
 class RegisterRequest(BaseModel):
@@ -58,8 +62,11 @@ class RegisterRequest(BaseModel):
 
 
 class ForgotPasswordSendOtpRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     email: str = Field(..., min_length=5, max_length=120)
     expected_role: Optional[str] = Field(default=None, pattern=r"^(student|admin)$")
+    cf_turnstile_response: str = Field(default="", alias="cf-turnstile-response")
 
 
 class ForgotPasswordResetRequest(BaseModel):
@@ -70,17 +77,23 @@ class ForgotPasswordResetRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     email: str = Field(..., min_length=3, max_length=120)
     password: str = Field(..., min_length=1, max_length=100)
     expected_role: Optional[str] = Field(default=None, pattern="^(student|admin)$")
+    cf_turnstile_response: str = Field(default="", alias="cf-turnstile-response")
 
 
 class EnquiryRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     name: str = Field(..., min_length=2, max_length=100)
     phone: str = Field(..., min_length=8, max_length=20)
     target_program: str = Field(..., min_length=2, max_length=120)
     mode: str = Field(default="Offline", max_length=40)
     message: str = Field(default="", max_length=1000)
+    cf_turnstile_response: str = Field(default="", alias="cf-turnstile-response")
 
 
 class ChangePasswordRequest(BaseModel):
@@ -184,6 +197,7 @@ def submit_enquiry(
 ) -> dict:
     """Store a public demo class or admission enquiry."""
     ip = get_client_ip(request)
+    verify_turnstile_token(payload.cf_turnstile_response, expected_action="enquiry", remote_ip=ip)
     enq_key = f"enq:{ip}"
     check_rate_limit_db(
         conn,
@@ -293,6 +307,7 @@ def send_register_otp(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit mobile number.")
 
     ip = get_client_ip(request)
+    verify_turnstile_token(payload.cf_turnstile_response, expected_action="register_otp", remote_ip=ip)
     ip_key = f"otp:reg:ip:{ip}"
     email_key = f"otp:reg:em:{email}"
     global_key = "otp:global:day"
@@ -402,6 +417,8 @@ def send_forgot_password_otp(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid email address.")
 
     ip = get_client_ip(request)
+    fp_action = "admin_forgot_otp" if payload.expected_role == "admin" else "forgot_password_otp"
+    verify_turnstile_token(payload.cf_turnstile_response, expected_action=fp_action, remote_ip=ip)
     ip_key = f"otp:rst:ip:{ip}"
     email_key = f"otp:rst:em:{email}"
     global_key = "otp:global:day"
@@ -475,6 +492,8 @@ def auth_config() -> dict:
     return {
         "show_demo_hints": not is_production(),
         "email_otp_enabled": is_email_configured() or not is_production(),
+        "turnstile_enabled": is_turnstile_enabled(),
+        "turnstile_sitekey": get_turnstile_sitekey() if is_turnstile_enabled() else "",
     }
 
 
@@ -488,6 +507,8 @@ def login(
     """Authenticate an admin or student and set session cookie."""
     email = payload.email.strip().lower()
     client_ip = get_client_ip(request)
+    login_action = "admin_login" if payload.expected_role == "admin" else "student_login"
+    verify_turnstile_token(payload.cf_turnstile_response, expected_action=login_action, remote_ip=client_ip)
     ip_rate_key = f"login:ip:{client_ip}:{email}"
     acct_rate_key = f"login:acct:{email}"
     check_rate_limit_db(

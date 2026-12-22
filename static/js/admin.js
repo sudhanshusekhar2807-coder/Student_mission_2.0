@@ -1,4 +1,5 @@
 import { apiFetch, escapeHtml, formatDate, safeHttpUrl, showToast } from "/static/js/common.js";
+import { getTurnstileToken, isTurnstileActive, renderTurnstile, resetTurnstile } from "/static/js/turnstile.js";
 
 let allGroups = [];
 let currentPayFilter = "";
@@ -800,6 +801,12 @@ async function init() {
   // Login
   document.getElementById("admin-login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const tsActive = await isTurnstileActive();
+    const tsToken = getTurnstileToken("ts-admin-login");
+    if (tsActive && !tsToken) {
+      showToast("Please complete the Cloudflare verification check.", "error");
+      return;
+    }
     try {
       const res = await apiFetch("/api/auth/login", {
         method: "POST",
@@ -808,6 +815,7 @@ async function init() {
           email: document.getElementById("admin-email").value.trim(),
           password: document.getElementById("admin-password").value,
           expected_role: "admin",
+          "cf-turnstile-response": tsToken,
         }),
       });
       if (res.user.role !== "admin") {
@@ -818,12 +826,15 @@ async function init() {
       await refreshAll();
     } catch (err) {
       showToast(err.message, "error");
+    } finally {
+      resetTurnstile("ts-admin-login");
     }
   });
 
   document.getElementById("admin-logout-btn").addEventListener("click", async () => {
     await apiFetch("/api/auth/logout", { method: "POST" });
     showAuth(true);
+    renderTurnstile("ts-admin-login", "admin_login");
   });
 
   // Admin Forgot Password OTP flow
@@ -855,16 +866,24 @@ async function init() {
     admFpStep1.classList.remove("hidden");
     admFpStep2.classList.add("hidden");
     document.getElementById("adm-fp-email").value = document.getElementById("admin-email").value.trim();
+    renderTurnstile("ts-admin-forgot", "admin_forgot_otp");
   });
   document.getElementById("adm-fp-back-btn").addEventListener("click", () => {
     adminForgotForm.classList.add("hidden");
     adminLoginForm.classList.remove("hidden");
+    renderTurnstile("ts-admin-login", "admin_login");
   });
 
   const sendAdminForgotOtp = async (triggerBtn) => {
     const email = document.getElementById("adm-fp-email").value.trim();
     if (!email) {
       showToast("Enter your admin email address.", "error");
+      return;
+    }
+    const tsActive = await isTurnstileActive();
+    const tsToken = getTurnstileToken("ts-admin-forgot");
+    if (tsActive && !tsToken) {
+      showToast("Please complete the Cloudflare verification check.", "error");
       return;
     }
     const prevText = triggerBtn ? triggerBtn.textContent : "";
@@ -876,7 +895,7 @@ async function init() {
       const res = await apiFetch("/api/auth/forgot-password/send-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, expected_role: "admin" }),
+        body: JSON.stringify({ email, expected_role: "admin", "cf-turnstile-response": tsToken }),
       });
       document.getElementById("adm-fp-notice").textContent = res.message;
       admFpStep1.classList.add("hidden");
@@ -890,6 +909,8 @@ async function init() {
         triggerBtn.disabled = false;
         triggerBtn.textContent = prevText;
       }
+    } finally {
+      resetTurnstile("ts-admin-forgot");
     }
   };
 
@@ -1283,9 +1304,11 @@ async function init() {
       await refreshAll();
     } else {
       showAuth(true);
+      renderTurnstile("ts-admin-login", "admin_login");
     }
   } catch {
     showAuth(true);
+    renderTurnstile("ts-admin-login", "admin_login");
   }
 }
 

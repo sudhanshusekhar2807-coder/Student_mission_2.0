@@ -38,6 +38,7 @@
           <label for="login-password">Password</label>
           <input id="login-password" type="password" required placeholder="Enter password" />
         </div>
+        <div id="ts-student-login"></div>
         <button type="submit" class="btn btn-primary">Sign In to Portal</button>
         <div style="text-align:right;">
           <button id="student-forgot-link" type="button" style="background:none;border:none;color:var(--indigo);font-size:0.86rem;font-weight:600;cursor:pointer;padding:0;">Forgot Password?</button>
@@ -83,6 +84,7 @@
               If I am under 18 years of age, my parent or legal guardian has reviewed and consented to my registration and data usage (<a href="/privacy#children" target="_blank" rel="noopener" style="color:var(--indigo);">Section 9 Notice</a>).
             </span>
           </label>
+          <div id="ts-register-otp"></div>
           <button id="reg-send-otp-btn" type="button" class="btn btn-amber">Send Verification OTP</button>
         </div>
 
@@ -107,6 +109,7 @@
             <label for="stu-fp-email">Registered Email *</label>
             <input id="stu-fp-email" type="email" maxlength="120" required placeholder="you@example.com" />
           </div>
+          <div id="ts-student-forgot"></div>
           <button id="stu-fp-send-btn" type="button" class="btn btn-primary">Send Reset OTP</button>
         </div>
         <div id="stu-fp-step-2" class="form-grid hidden">

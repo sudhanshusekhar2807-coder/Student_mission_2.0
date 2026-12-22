@@ -977,5 +977,72 @@ def test_email_otp_registration_and_forgot_password_flows(
     assert any(row["action"] == "delete_material" for row in logs.json()["audit_logs"])
 
 
+def test_turnstile_siteverify_and_csp_headers(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from fastapi import HTTPException
+    from app.turnstile import verify_turnstile_token
+
+    # CSP allows challenges.cloudflare.com for script, frame, and connect
+    csp = client.get("/").headers.get("Content-Security-Policy", "")
+    assert "https://challenges.cloudflare.com" in csp
+    assert "frame-src 'self' https://challenges.cloudflare.com" in csp
+    assert client.get("/static/js/turnstile.js").status_code == 200
+
+    # Mock Turnstile Siteverify verifying success, action, and hostname
+    monkeypatch.setenv("TURNSTILE_SITE_KEY", "0x4TESTSITEKEY")
+    monkeypatch.setenv("TURNSTILE_SECRET", "test-turnstile-secret")
+    monkeypatch.setenv("TURNSTILE_HOSTNAMES", "student-mission-2-0.vercel.app")
+
+    used_tokens: set[str] = set()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        from urllib.parse import parse_qs
+        form = parse_qs(request.content.decode("utf-8"))
+        tok = form.get("response", [""])[0]
+        if tok in used_tokens:
+            return httpx.Response(200, json={"success": False, "error-codes": ["timeout-or-duplicate"]})
+        if tok == "valid-action-token":
+            used_tokens.add(tok)
+            return httpx.Response(200, json={
+                "success": True,
+                "action": "student_login",
+                "hostname": "student-mission-2-0.vercel.app",
+            })
+        if tok == "wrong-host-token":
+            return httpx.Response(200, json={
+                "success": True,
+                "action": "student_login",
+                "hostname": "evil.example.com",
+            })
+        if tok == "wrong-action-token":
+            return httpx.Response(200, json={
+                "success": True,
+                "action": "enquiry",
+                "hostname": "student-mission-2-0.vercel.app",
+            })
+        return httpx.Response(200, json={"success": False, "error-codes": ["invalid-input-response"]})
+
+    mock_cli = httpx.Client(transport=httpx.MockTransport(handler))
+    # First redemption succeeds
+    verify_turnstile_token("valid-action-token", "student_login", "1.2.3.4", client=mock_cli)
+    # Replay rejected
+    with pytest.raises(HTTPException) as exc:
+        verify_turnstile_token("valid-action-token", "student_login", "1.2.3.4", client=mock_cli)
+    assert exc.value.status_code == 403
+    # Wrong hostname rejected
+    with pytest.raises(HTTPException) as exc:
+        verify_turnstile_token("wrong-host-token", "student_login", "1.2.3.4", client=mock_cli)
+    assert exc.value.status_code == 403
+    # Wrong action rejected
+    with pytest.raises(HTTPException) as exc:
+        verify_turnstile_token("wrong-action-token", "student_login", "1.2.3.4", client=mock_cli)
+    assert exc.value.status_code == 403
+    # Missing token rejected on live route
+    missing = client.post("/api/auth/login", json={"email": "student@studentmission.in", "password": "Student@123", "expected_role": "student"})
+    assert missing.status_code == 403
+    assert client.get("/api/auth/config").json()["turnstile_enabled"] is True
+    assert client.get("/api/auth/config").json()["turnstile_sitekey"] == "0x4TESTSITEKEY"
+
+
 
 
