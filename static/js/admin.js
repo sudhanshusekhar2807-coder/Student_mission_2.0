@@ -799,13 +799,20 @@ async function init() {
   });
 
   // Login
-  document.getElementById("admin-login-form").addEventListener("submit", async (e) => {
+  const adminLoginFormEl = document.getElementById("admin-login-form");
+  adminLoginFormEl.addEventListener("submit", async (e) => {
     e.preventDefault();
     const tsActive = await isTurnstileActive();
     const tsToken = getTurnstileToken("ts-admin-login");
     if (tsActive && !tsToken) {
       showToast("Please complete the Cloudflare verification check.", "error");
       return;
+    }
+    const admBtn = adminLoginFormEl.querySelector('button[type="submit"]');
+    if (admBtn) {
+      if (admBtn.disabled) return;
+      admBtn.disabled = true;
+      admBtn.textContent = "Signing in...";
     }
     try {
       const res = await apiFetch("/api/auth/login", {
@@ -828,6 +835,10 @@ async function init() {
       showToast(err.message, "error");
     } finally {
       resetTurnstile("ts-admin-login");
+      if (admBtn) {
+        admBtn.disabled = false;
+        admBtn.textContent = "Sign In to Admin Panel";
+      }
     }
   });
 

@@ -582,6 +582,12 @@ async function init() {
       showToast("Please complete the Cloudflare verification check.", "error");
       return;
     }
+    const loginBtn = loginForm.querySelector('button[type="submit"]');
+    if (loginBtn) {
+      if (loginBtn.disabled) return;
+      loginBtn.disabled = true;
+      loginBtn.textContent = "Signing in...";
+    }
     try {
       const res = await apiFetch("/api/auth/login", {
         method: "POST",
@@ -603,6 +609,10 @@ async function init() {
       showToast(err.message, "error");
     } finally {
       resetTurnstile("ts-student-login");
+      if (loginBtn) {
+        loginBtn.disabled = false;
+        loginBtn.textContent = "Sign In to Portal";
+      }
     }
   });
 

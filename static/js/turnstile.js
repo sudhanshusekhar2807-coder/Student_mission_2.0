@@ -54,7 +54,7 @@ export async function renderTurnstile(containerId, action) {
     const id = window.turnstile.render(el, {
       sitekey: cfg.turnstile_sitekey,
       action,
-      theme: "auto",
+      theme: "light",
     });
     widgetIds.set(containerId, id);
     return id;

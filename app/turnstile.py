@@ -94,11 +94,36 @@ def verify_turnstile_token(
             cli.close()
 
     hostname = str(result.get("hostname") or "").strip().lower()
+    actual_action = result.get("action")
+    error_codes = result.get("error-codes") or []
     if (
         result.get("success") is not True
-        or result.get("action") != expected_action
+        or actual_action != expected_action
         or hostname not in expected_hostnames
     ):
+        # Safe diagnostic log: never logs secret or user token
+        print(
+            "TURNSTILE_VERIFY_FAILED",
+            {
+                "success": result.get("success"),
+                "error_codes": error_codes,
+                "expected_action": expected_action,
+                "actual_action": actual_action,
+                "hostname": hostname,
+                "allowed_hostnames": sorted(expected_hostnames),
+            },
+            flush=True,
+        )
+        if "invalid-input-secret" in error_codes or "missing-input-secret" in error_codes:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Turnstile secret key configuration error. Please check TURNSTILE_SECRET in Vercel.",
+            )
+        if "timeout-or-duplicate" in error_codes:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Verification expired or already used. Please complete the check again.",
+            )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Bot verification failed. Please refresh the check and try again.",
