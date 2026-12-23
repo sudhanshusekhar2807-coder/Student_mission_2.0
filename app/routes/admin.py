@@ -6,7 +6,9 @@ import csv
 import io
 import json
 import re
+import secrets
 import sqlite3
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
@@ -91,6 +93,20 @@ class CouponCreateInput(BaseModel):
 
 class CouponToggleInput(BaseModel):
     is_active: bool
+
+
+class ScholarshipCampaignInput(BaseModel):
+    is_active: bool = True
+    badge_text: str = Field(..., min_length=2, max_length=100)
+    title: str = Field(..., min_length=3, max_length=180)
+    subtitle: str = Field(..., min_length=5, max_length=600)
+    exam_date_iso: str = Field(..., min_length=10, max_length=40)
+    duration_minutes: int = Field(default=45, ge=5, le=240)
+    mode: str = Field(default="Online", min_length=2, max_length=120)
+    syllabus_items: list[str] = Field(default_factory=list)
+    prizes: list[str] = Field(default_factory=list)
+    reward_coupon_hint: str = Field(default="", max_length=300)
+    registration_note: str = Field(default="", max_length=300)
 
 
 class QuestionInput(BaseModel):
@@ -1600,6 +1616,121 @@ def delete_coupon(
     log_audit_event(conn, admin["id"], "delete_coupon", "coupon", coupon_id)
     conn.commit()
     return {"message": "Coupon deleted."}
+
+
+@router.get("/scholarship")
+def get_admin_scholarship(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    row = conn.execute("SELECT * FROM scholarship_campaign WHERE id = 1").fetchone()
+    if not row:
+        return {"campaign": None}
+    c = dict(row)
+    try:
+        c["syllabus_items"] = json.loads(c.get("syllabus_items") or "[]")
+    except Exception:
+        c["syllabus_items"] = []
+    try:
+        c["prizes"] = json.loads(c.get("prizes") or "[]")
+    except Exception:
+        c["prizes"] = []
+    return {"campaign": c}
+
+
+@router.put("/scholarship")
+def update_admin_scholarship(
+    payload: ScholarshipCampaignInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    clean_syl = [s.strip() for s in payload.syllabus_items if s.strip()][:20]
+    clean_prz = [p.strip() for p in payload.prizes if p.strip()][:20]
+    conn.execute(
+        """UPDATE scholarship_campaign
+           SET is_active = ?, badge_text = ?, title = ?, subtitle = ?, exam_date_iso = ?,
+               duration_minutes = ?, mode = ?, syllabus_items = ?, prizes = ?,
+               reward_coupon_hint = ?, registration_note = ?, updated_at = ?
+           WHERE id = 1""",
+        (
+            1 if payload.is_active else 0,
+            payload.badge_text.strip(),
+            payload.title.strip(),
+            payload.subtitle.strip(),
+            payload.exam_date_iso.strip(),
+            int(payload.duration_minutes),
+            payload.mode.strip(),
+            json.dumps(clean_syl),
+            json.dumps(clean_prz),
+            payload.reward_coupon_hint.strip(),
+            payload.registration_note.strip(),
+            utc_now_iso(),
+        ),
+    )
+    log_audit_event(conn, admin["id"], "update_scholarship", "scholarship_campaign", 1)
+    conn.commit()
+    return {"message": "Scholarship test landing page updated!"}
+
+
+@router.get("/certificates")
+def list_admin_certificates(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    rows = conn.execute("SELECT * FROM certificates ORDER BY id DESC LIMIT 200").fetchall()
+    return {"certificates": [dict(r) for r in rows]}
+
+
+@router.post("/attempts/{attempt_id}/certificate")
+def admin_issue_certificate(
+    attempt_id: int,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Admin can issue a verified certificate for any completed attempt."""
+    existing = conn.execute("SELECT * FROM certificates WHERE attempt_id = ?", (attempt_id,)).fetchone()
+    if existing:
+        return {"certificate": dict(existing), "newly_issued": False}
+    att = conn.execute(
+        """SELECT atp.*, u.name AS student_name, a.title AS assessment_title
+           FROM attempts atp
+           JOIN users u ON u.id = atp.student_id
+           JOIN assessments a ON a.id = atp.assessment_id
+           WHERE atp.id = ?""",
+        (attempt_id,),
+    ).fetchone()
+    if not att or att["status"] == "in_progress":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Completed attempt not found.")
+    tm = float(att["total_marks"] or 0.0)
+    sc = float(att["score"] or 0.0)
+    pct = round((sc / tm) * 100, 1) if tm > 0 else 0.0
+    better = conn.execute(
+        """SELECT COUNT(*) FROM attempts
+           WHERE assessment_id = ? AND status != 'in_progress' AND score > ?""",
+        (att["assessment_id"], sc),
+    ).fetchone()[0]
+    rank = int(better) + 1
+    code = f"SM2-{datetime.now(timezone.utc).year}-{secrets.token_hex(3).upper()}"
+    conn.execute(
+        """INSERT INTO certificates
+           (code, student_id, assessment_id, attempt_id, student_name, assessment_title,
+            score, total_marks, percentage, rank, issued_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (code, int(att["student_id"]), int(att["assessment_id"]), attempt_id, att["student_name"], att["assessment_title"], sc, tm, pct, rank, utc_now_iso()),
+    )
+    log_audit_event(conn, admin["id"], "issue_certificate", "certificate", code, f"attempt_id={attempt_id}")
+    conn.commit()
+    row = conn.execute("SELECT * FROM certificates WHERE attempt_id = ?", (attempt_id,)).fetchone()
+    return {"certificate": dict(row), "newly_issued": True}
+
+
+@router.delete("/certificates/{cert_id}")
+def admin_revoke_certificate(
+    cert_id: int,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    row = conn.execute("SELECT code FROM certificates WHERE id = ?", (cert_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Certificate not found.")
+    conn.execute("DELETE FROM certificates WHERE id = ?", (cert_id,))
+    log_audit_event(conn, admin["id"], "revoke_certificate", "certificate", row["code"])
+    conn.commit()
+    return {"message": "Certificate revoked."}
 
 
 @router.get("/audit-logs")

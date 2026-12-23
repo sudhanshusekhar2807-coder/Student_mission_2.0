@@ -101,6 +101,52 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=8, max_length=100)
 
 
+@router.get("/public/scholarship")
+def public_scholarship(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Return active Open Scholarship Test campaign details and institute contact info."""
+    row = conn.execute("SELECT * FROM scholarship_campaign WHERE id = 1").fetchone()
+    campaign = dict(row) if row else None
+    if campaign:
+        try:
+            campaign["syllabus_items"] = json.loads(campaign.get("syllabus_items") or "[]")
+        except Exception:
+            campaign["syllabus_items"] = []
+        try:
+            campaign["prizes"] = json.loads(campaign.get("prizes") or "[]")
+        except Exception:
+            campaign["prizes"] = []
+    settings_row = conn.execute(
+        "SELECT institute_name, phone, whatsapp, email, address FROM site_settings WHERE id = 1"
+    ).fetchone()
+    return {
+        "campaign": campaign,
+        "institute": dict(settings_row) if settings_row else {},
+    }
+
+
+@router.get("/public/verify/{code}")
+def verify_certificate_public(code: str, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """Publicly verify an authentic Student Mission 2.0 certificate without exposing PII."""
+    clean_code = code.strip().upper()
+    if len(clean_code) < 5 or len(clean_code) > 40:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Certificate not found.")
+    row = conn.execute(
+        """SELECT code, student_name, assessment_title, score, total_marks, percentage, rank, issued_at
+           FROM certificates WHERE UPPER(code) = ?""",
+        (clean_code,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No authentic certificate found for this ID.")
+    s_row = conn.execute("SELECT institute_name, teacher_name, teacher_title FROM site_settings WHERE id = 1").fetchone()
+    return {
+        "verified": True,
+        "certificate": dict(row),
+        "institute_name": s_row["institute_name"] if s_row else "Student Mission 2.0",
+        "signatory_name": s_row["teacher_name"] if s_row else "Director",
+        "signatory_title": s_row["teacher_title"] if s_row else "Founder & Lead Educator",
+    }
+
+
 @router.get("/public/overview")
 def public_overview(conn: sqlite3.Connection = Depends(get_db)) -> dict:
     """Return public courses, public notices, groups, and live institute stats."""

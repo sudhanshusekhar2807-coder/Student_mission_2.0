@@ -281,6 +281,15 @@
             </div>
           </div>
         </div>
+
+        <div class="card" style="margin-top:1.25rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+            <h3>My Verified Certificates</h3>
+            <a href="/verify" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Public Verify Registry &rarr;</a>
+          </div>
+          <p style="font-size:0.86rem;color:var(--muted);">Score <strong>75%+</strong> or finish in the <strong>Top 3</strong> on any test to unlock an official certificate with a public Verification ID.</p>
+          <div id="stu-certs-list" class="grid-2"></div>
+        </div>
       </section>
 
       <!-- Tab: Wrong-Answer Revise Mistakes Bank -->
@@ -485,6 +494,26 @@
           </div>
           <button type="submit" class="btn btn-primary">Submit Payment Proof for Approval</button>
         </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Certificate Preview Modal -->
+  <div id="cert-modal" class="modal-backdrop">
+    <div class="modal-card" style="width:min(820px,100%);">
+      <div class="modal-head">
+        <h3 id="cert-modal-title">Official Certificate of Excellence</h3>
+        <button id="cert-modal-close" class="btn btn-outline btn-sm">&times;</button>
+      </div>
+      <div style="display:grid;gap:0.85rem;">
+        <canvas id="cert-canvas" style="width:100%;height:auto;border-radius:10px;border:1px solid var(--border);"></canvas>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.65rem;">
+          <span id="cert-verify-meta" style="font-size:0.85rem;color:var(--muted);"></span>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <a id="cert-verify-link" href="/verify" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Open Verify Page</a>
+            <button id="cert-download-btn" type="button" class="btn btn-primary btn-sm">Download PNG</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

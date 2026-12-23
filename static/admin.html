@@ -103,6 +103,7 @@
         <button data-tab="mocks">Paid Mock Tests</button>
         <button data-tab="payments">Payment Approvals <span id="nav-pending-badge" class="badge badge-amber">0</span></button>
         <button data-tab="coupons">Coupons</button>
+        <button data-tab="scholarship">Scholarship &amp; Certs</button>
         <button data-tab="doubts">Doubt Desk <span id="nav-doubts-badge" class="badge badge-indigo">0</span></button>
         <button data-tab="enquiries">Demo Enquiries</button>
         <button data-tab="privacy">Privacy Requests <span id="nav-privacy-badge" class="badge badge-red">0</span></button>
@@ -538,6 +539,72 @@
         </div>
       </section>
 
+      <!-- Tab: Scholarship Landing Page & Certificates -->
+      <section id="tab-scholarship" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <h3>Open Scholarship Test Page</h3>
+              <a href="/scholarship" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Open /scholarship &rarr;</a>
+            </div>
+            <form id="scholarship-form" class="form-grid">
+              <label class="check-pill"><input id="sch-f-active" type="checkbox" checked /> Show Registration Open</label>
+              <div class="field">
+                <label for="sch-f-badge">Promo Badge *</label>
+                <input id="sch-f-badge" required maxlength="100" />
+              </div>
+              <div class="field">
+                <label for="sch-f-title">Headline Title *</label>
+                <input id="sch-f-title" required maxlength="180" />
+              </div>
+              <div class="field">
+                <label for="sch-f-subtitle">Subtitle *</label>
+                <textarea id="sch-f-subtitle" rows="2" required maxlength="600"></textarea>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="sch-f-date">Exam Date &amp; Time (ISO) *</label>
+                  <input id="sch-f-date" required placeholder="2027-01-10T10:00:00+05:30" />
+                </div>
+                <div class="field">
+                  <label for="sch-f-duration">Duration (Minutes)</label>
+                  <input id="sch-f-duration" type="number" min="5" max="240" value="45" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="sch-f-mode">Mode</label>
+                <input id="sch-f-mode" maxlength="120" />
+              </div>
+              <div class="field">
+                <label for="sch-f-syllabus">Syllabus Points (One per line)</label>
+                <textarea id="sch-f-syllabus" rows="4"></textarea>
+              </div>
+              <div class="field">
+                <label for="sch-f-prizes">Prizes &amp; Rewards (One per line)</label>
+                <textarea id="sch-f-prizes" rows="4"></textarea>
+              </div>
+              <div class="field">
+                <label for="sch-f-coupon-hint">Coupon Hint Text</label>
+                <input id="sch-f-coupon-hint" maxlength="300" />
+              </div>
+              <div class="field">
+                <label for="sch-f-note">Registration Note</label>
+                <input id="sch-f-note" maxlength="300" />
+              </div>
+              <button type="submit" class="btn btn-primary">Save Scholarship Page</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <h3>Issued Certificates</h3>
+              <a href="/verify" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Public Verify &rarr;</a>
+            </div>
+            <div id="admin-certs-list" style="display:grid;gap:0.65rem;"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- Tab: Doubt Desk -->
       <section id="tab-doubts" class="tab-panel hidden">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;">
@@ -914,6 +981,23 @@
         <button id="info-modal-close" class="btn btn-outline btn-sm">&times;</button>
       </div>
       <div id="info-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Poster & Certificate Generator Modal -->
+  <div id="poster-modal" class="modal-backdrop">
+    <div class="modal-card" style="width:min(760px,100%);">
+      <div class="modal-head">
+        <h3 id="poster-modal-title">Topper Poster Preview</h3>
+        <button id="poster-modal-close" class="btn btn-outline btn-sm">&times;</button>
+      </div>
+      <div style="display:grid;gap:0.85rem;">
+        <canvas id="poster-canvas" style="width:100%;max-height:62vh;object-fit:contain;border-radius:10px;border:1px solid var(--border);background:#0f172a;"></canvas>
+        <div style="display:flex;gap:0.6rem;flex-wrap:wrap;justify-content:flex-end;">
+          <button id="poster-copy-caption-btn" type="button" class="btn btn-outline btn-sm">Copy Social Caption</button>
+          <button id="poster-download-btn" type="button" class="btn btn-amber btn-sm">Download PNG</button>
+        </div>
+      </div>
     </div>
   </div>
 

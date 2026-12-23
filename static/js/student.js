@@ -1,5 +1,6 @@
 import { apiFetch, escapeHtml, formatDate, safeHttpUrl, showToast } from "/static/js/common.js";
 import { applyTranslations, getLang, setLang } from "/static/js/i18n.js";
+import { downloadCanvasPng, renderCertificateCanvas } from "/static/js/poster.js";
 import { getTurnstileToken, isTurnstileActive, renderTurnstile, resetTurnstile } from "/static/js/turnstile.js";
 
 let dashboardData = null;
@@ -399,6 +400,7 @@ function openRunner(payload) {
           </p>
         </div>
         <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          ${(pctVal >= 75 || (payload.rank && payload.rank <= 3)) ? `<button id="claim-cert-btn" type="button" class="btn btn-amber btn-sm no-print">Certificate</button>` : ""}
           <a href="https://wa.me/?text=${waText}" target="_blank" rel="noopener noreferrer" class="btn btn-sm wa-link-btn no-print">Share on WhatsApp</a>
           <button id="print-scorecard-btn" type="button" class="btn btn-outline btn-sm">Print Scorecard</button>
           ${
@@ -411,6 +413,14 @@ function openRunner(payload) {
     `;
     document.getElementById("retake-from-result")?.addEventListener("click", () => startAssessment(payload.assessment.id));
     document.getElementById("print-scorecard-btn")?.addEventListener("click", () => window.print());
+    document.getElementById("claim-cert-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiFetch(`/api/student/attempts/${att.id}/certificate`, { method: "POST" });
+        await openCertificateModal(res.certificate);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
 
     qContainer.innerHTML = payload.questions
       .map((q, idx) => {
@@ -814,8 +824,54 @@ async function loadAnalytics() {
     histBody.querySelectorAll(".hist-open-btn").forEach((b) => {
       b.addEventListener("click", () => loadAttempt(Number(b.getAttribute("data-id"))));
     });
+    await loadMyCertificates();
   } catch (err) {
     showToast(err.message, "error");
+  }
+}
+
+let activeCertCode = "";
+async function openCertificateModal(cert) {
+  activeCertCode = cert.code || "certificate";
+  document.getElementById("cert-modal-title").textContent = `Certificate: ${cert.assessment_title}`;
+  document.getElementById("cert-verify-meta").textContent = `ID: ${cert.code} • Public Verification Active`;
+  document.getElementById("cert-verify-link").href = `/verify/${encodeURIComponent(cert.code)}`;
+  await renderCertificateCanvas(document.getElementById("cert-canvas"), cert);
+  document.getElementById("cert-modal").classList.add("open");
+}
+
+async function loadMyCertificates() {
+  const el = document.getElementById("stu-certs-list");
+  if (!el) return;
+  try {
+    const data = await apiFetch("/api/student/certificates");
+    const certs = data.certificates || [];
+    el.innerHTML = certs.length
+      ? certs
+          .map(
+            (c) => `<div style="border:1px solid var(--border);border-radius:10px;padding:0.85rem;display:grid;gap:0.4rem;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                <span class="badge badge-green">Verified</span>
+                <small style="color:var(--muted);">${escapeHtml(c.code)}</small>
+              </div>
+              <strong>${escapeHtml(c.assessment_title)}</strong>
+              <small style="color:var(--muted);">Score: ${c.score}/${c.total_marks} (${c.percentage}%)${c.rank ? ` • Rank #${c.rank}` : ""}</small>
+              <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm open-cert-btn" data-code="${escapeHtml(c.code)}">View / Download</button>
+                <a href="/verify/${encodeURIComponent(c.code)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Verify Link</a>
+              </div>
+            </div>`
+          )
+          .join("")
+      : `<p style="color:var(--muted);font-size:0.88rem;">No certificates claimed yet. Open any qualifying scorecard (75%+ or Top 3) and click Certificate!</p>`;
+    el.querySelectorAll(".open-cert-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        const found = certs.find((x) => x.code === b.getAttribute("data-code"));
+        if (found) openCertificateModal(found);
+      });
+    });
+  } catch {
+    // Ignore
   }
 }
 
@@ -1349,6 +1405,12 @@ async function init() {
   // Pay modal controls
   document.getElementById("pay-modal-close").addEventListener("click", () => {
     document.getElementById("pay-modal").classList.remove("open");
+  });
+  document.getElementById("cert-modal-close")?.addEventListener("click", () => {
+    document.getElementById("cert-modal").classList.remove("open");
+  });
+  document.getElementById("cert-download-btn")?.addEventListener("click", () => {
+    downloadCanvasPng(document.getElementById("cert-canvas"), `${activeCertCode || "certificate"}.png`);
   });
   document.getElementById("pay-proof-form").addEventListener("submit", async (e) => {
     e.preventDefault();

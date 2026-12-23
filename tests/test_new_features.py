@@ -512,3 +512,74 @@ def test_pwa_assets_anticheat_topic_radar_coupons_and_whatsapp_data(client: Test
     assert stu1["latest_attempt"]["assessment_title"] == "Scholar Mock #1"
 
 
+def test_scholarship_page_and_verified_certificates_lifecycle(client: TestClient) -> None:
+    # Public pages serve cleanly
+    assert client.get("/scholarship").status_code == 200
+    assert client.get("/verify").status_code == 200
+    assert client.get("/verify/SM2-2026-DEMO").status_code == 200
+
+    sch_pub = client.get("/api/public/scholarship")
+    assert sch_pub.status_code == 200
+    assert sch_pub.json()["campaign"]["title"]
+
+    # Admin updates scholarship campaign
+    _login(client, "admin@studentmission.in", "Admin@123")
+    upd = client.put(
+        "/api/admin/scholarship",
+        json={
+            "is_active": True,
+            "badge_text": "OPEN NOW",
+            "title": "January Talent Test 2027",
+            "subtitle": "Win 100% scholarship mock unlocks!",
+            "exam_date_iso": "2027-01-15T10:00:00+05:30",
+            "duration_minutes": 60,
+            "mode": "Online",
+            "syllabus_items": ["Math", "Reasoning"],
+            "prizes": ["Top 3 Free Mock Series"],
+            "reward_coupon_hint": "Use winner code",
+            "registration_note": "Free OTP signup",
+        },
+    )
+    assert upd.status_code == 200
+    assert client.get("/api/public/scholarship").json()["campaign"]["title"] == "January Talent Test 2027"
+
+    # Create quiz, student gets 100% and claims verified certificate
+    aid, qids = _create_quiz_with_questions(client, target_all=True)
+    _logout(client)
+
+    _login(client, "student@studentmission.in", "Student@123")
+    s1 = client.post(f"/api/student/assessments/{aid}/start").json()
+    att_id = s1["attempt"]["id"]
+    client.post(
+        f"/api/student/attempts/{att_id}/submit",
+        json={"answers": {str(qids[0]): "B", str(qids[1]): "C"}},
+    )
+    c1 = client.post(f"/api/student/attempts/{att_id}/certificate")
+    assert c1.status_code == 200, c1.text
+    code = c1.json()["certificate"]["code"]
+    assert code.startswith("SM2-")
+    # Idempotent re-claim returns same code
+    c2 = client.post(f"/api/student/attempts/{att_id}/certificate")
+    assert c2.json()["certificate"]["code"] == code
+    assert c2.json()["newly_issued"] is False
+    assert len(client.get("/api/student/certificates").json()["certificates"]) == 1
+    _logout(client)
+
+    # Public verify confirms authenticity WITHOUT leaking email or phone
+    ver = client.get(f"/api/public/verify/{code}")
+    assert ver.status_code == 200
+    v_data = ver.json()
+    assert v_data["verified"] is True
+    assert "email" not in v_data["certificate"]
+    assert "phone" not in v_data["certificate"]
+    assert client.get("/api/public/verify/SM2-0000-FAKE").status_code == 404
+
+    # Admin revokes certificate -> verification immediately returns 404
+    _login(client, "admin@studentmission.in", "Admin@123")
+    certs = client.get("/api/admin/certificates").json()["certificates"]
+    cid = next(c["id"] for c in certs if c["code"] == code)
+    assert client.delete(f"/api/admin/certificates/{cid}").status_code == 200
+    assert client.get(f"/api/public/verify/{code}").status_code == 404
+
+
+

@@ -1,4 +1,5 @@
 import { apiFetch, escapeHtml, formatDate, safeHttpUrl, showToast } from "/static/js/common.js";
+import { downloadCanvasPng, renderCertificateCanvas, renderSingleTopperPoster, renderTop3PodiumPoster } from "/static/js/poster.js";
 import { getTurnstileToken, isTurnstileActive, renderTurnstile, resetTurnstile } from "/static/js/turnstile.js";
 
 let allGroups = [];
@@ -6,6 +7,8 @@ let currentPayFilter = "";
 let currentDoubtFilter = "";
 let aiPreviewQuestions = [];
 let aiEnabledFlag = false;
+let currentPosterFilename = "student-mission-poster.png";
+let currentPosterCaption = "";
 
 function showAuth(show) {
   document.getElementById("auth-screen").classList.toggle("hidden", !show);
@@ -31,6 +34,7 @@ function switchTab(tab) {
     mocks: "Paid Mock Tests & QR Setup",
     payments: "Payment Approvals Queue",
     coupons: "Scholarship & Discount Coupons",
+    scholarship: "Scholarship Test Page & Certificates",
     doubts: "Student Doubt Desk",
     enquiries: "Demo & Admission Enquiries",
     privacy: "DPDP Privacy & Deletion Requests",
@@ -472,19 +476,23 @@ async function loadAssessments() {
     container.querySelectorAll(".view-res-btn").forEach((b) =>
       b.addEventListener("click", async () => {
         const aid = b.getAttribute("data-id");
+        const title = b.getAttribute("data-title");
         try {
           const dataRes = await apiFetch(`/api/admin/assessments/${aid}/results`);
           const rows = dataRes.results || [];
-          const exportBtn = `<div style="margin-bottom:0.75rem;text-align:right;"><a href="/api/admin/export/assessments/${aid}/results.csv" class="btn btn-outline btn-sm">Export Results CSV</a></div>`;
+          const actionBar = `<div style="margin-bottom:0.75rem;display:flex;justify-content:flex-end;gap:0.5rem;flex-wrap:wrap;">
+            ${rows.length >= 1 ? `<button type="button" id="gen-top3-poster-btn" class="btn btn-amber btn-sm">Generate Top 3 Poster</button>` : ""}
+            <a href="/api/admin/export/assessments/${aid}/results.csv" class="btn btn-outline btn-sm">Export Results CSV</a>
+          </div>`;
           const html = rows.length
-            ? `${exportBtn}<div class="table-wrap"><table><thead><tr><th>Rank</th><th>Student</th><th>Score</th><th>Flags</th><th>WhatsApp</th></tr></thead><tbody>${rows
+            ? `${actionBar}<div class="table-wrap"><table><thead><tr><th>Rank</th><th>Student</th><th>Score</th><th>Flags</th><th>Actions</th></tr></thead><tbody>${rows
                 .map((r, i) => {
                   const digits = String(r.student_phone || "").replace(/\D/g, "");
                   const waDigits = digits.length === 10 ? `91${digits}` : digits;
                   const waText = encodeURIComponent(
                     `Student Mission 2.0 — Progress Report\n` +
                     `Student: ${r.student_name}\n` +
-                    `Test: ${r.assessment_title || b.getAttribute("data-title")}\n` +
+                    `Test: ${r.assessment_title || title}\n` +
                     `Score: ${r.score}/${r.total_marks}\n` +
                     `Rank: #${r.rank || i + 1}/${r.total_participants || rows.length} (Percentile: ${r.percentile ?? 0}%)\n` +
                     `Accuracy: ${r.accuracy_pct ?? 0}% | Correct: ${r.correct_count}, Wrong: ${r.wrong_count}\n` +
@@ -498,12 +506,53 @@ async function loadAssessments() {
                     <td>${escapeHtml(r.student_name)}<br/><small>${escapeHtml(r.student_email)}</small></td>
                     <td><strong>${r.score}/${r.total_marks}</strong><br/><small>${escapeHtml(formatDate(r.submitted_at))}</small></td>
                     <td>${flags}<br/><small>${escapeHtml(r.status)}</small></td>
-                    <td>${waDigits ? `<a href="https://wa.me/${waDigits}?text=${waText}" target="_blank" rel="noopener noreferrer" class="btn btn-sm wa-link-btn">Send</a>` : "-"}</td>
+                    <td>
+                      <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                        <button type="button" class="btn btn-amber btn-sm gen-poster-btn" data-idx="${i}">Poster</button>
+                        <button type="button" class="btn btn-primary btn-sm issue-cert-btn" data-att-id="${r.id}">Cert</button>
+                        ${waDigits ? `<a href="https://wa.me/${waDigits}?text=${waText}" target="_blank" rel="noopener noreferrer" class="btn btn-sm wa-link-btn">WhatsApp</a>` : ""}
+                      </div>
+                    </td>
                   </tr>`;
                 })
                 .join("")}</tbody></table></div>`
             : `<p style="color:var(--muted);">No student attempts submitted yet.</p>`;
-          openInfoModal(`Leaderboard: ${b.getAttribute("data-title")}`, html);
+          openInfoModal(`Leaderboard: ${title}`, html);
+
+          document.getElementById("gen-top3-poster-btn")?.addEventListener("click", async () => {
+            currentPosterFilename = `top3-poster-${aid}.png`;
+            currentPosterCaption = `Congratulations to our Top 3 Achievers in ${title} at Student Mission 2.0!\nJoin our next Free Scholarship Test: ${window.location.origin}/scholarship`;
+            document.getElementById("poster-modal-title").textContent = "Top 3 Achievers Poster";
+            await renderTop3PodiumPoster(document.getElementById("poster-canvas"), title, rows.slice(0, 3));
+            document.getElementById("poster-modal").classList.add("open");
+          });
+          document.getElementById("info-modal-body").querySelectorAll(".gen-poster-btn").forEach((pb) => {
+            pb.addEventListener("click", async () => {
+              const row = rows[Number(pb.getAttribute("data-idx"))];
+              if (!row) return;
+              currentPosterFilename = `topper-rank${row.rank || 1}-${aid}.png`;
+              currentPosterCaption = `Proud moment at Student Mission 2.0! Congratulations to ${row.student_name} for securing Rank #${row.rank || 1} (${row.score}/${row.total_marks}) in ${title}!`;
+              document.getElementById("poster-modal-title").textContent = `Topper Poster: ${row.student_name}`;
+              await renderSingleTopperPoster(document.getElementById("poster-canvas"), row);
+              document.getElementById("poster-modal").classList.add("open");
+            });
+          });
+          document.getElementById("info-modal-body").querySelectorAll(".issue-cert-btn").forEach((cb) => {
+            cb.addEventListener("click", async () => {
+              try {
+                const res = await apiFetch(`/api/admin/attempts/${cb.getAttribute("data-att-id")}/certificate`, { method: "POST" });
+                const cert = res.certificate;
+                currentPosterFilename = `${cert.code}.png`;
+                currentPosterCaption = `Verified Certificate (${cert.code}) issued to ${cert.student_name} for ${cert.assessment_title}. Verify online: ${window.location.origin}/verify/${cert.code}`;
+                document.getElementById("poster-modal-title").textContent = `Certificate: ${cert.code}`;
+                await renderCertificateCanvas(document.getElementById("poster-canvas"), cert);
+                document.getElementById("poster-modal").classList.add("open");
+                await loadAdminScholarshipAndCerts();
+              } catch (err) {
+                showToast(err.message, "error");
+              }
+            });
+          });
         } catch (err) {
           showToast(err.message, "error");
         }
@@ -1092,6 +1141,68 @@ async function loadCoupons() {
   });
 }
 
+async function loadAdminScholarshipAndCerts() {
+  const sData = await apiFetch("/api/admin/scholarship");
+  const c = sData.campaign;
+  if (c && document.getElementById("sch-f-title")) {
+    document.getElementById("sch-f-active").checked = Boolean(c.is_active);
+    document.getElementById("sch-f-badge").value = c.badge_text || "";
+    document.getElementById("sch-f-title").value = c.title || "";
+    document.getElementById("sch-f-subtitle").value = c.subtitle || "";
+    document.getElementById("sch-f-date").value = c.exam_date_iso || "";
+    document.getElementById("sch-f-duration").value = c.duration_minutes || 45;
+    document.getElementById("sch-f-mode").value = c.mode || "";
+    document.getElementById("sch-f-syllabus").value = (c.syllabus_items || []).join("\n");
+    document.getElementById("sch-f-prizes").value = (c.prizes || []).join("\n");
+    document.getElementById("sch-f-coupon-hint").value = c.reward_coupon_hint || "";
+    document.getElementById("sch-f-note").value = c.registration_note || "";
+  }
+  const cList = document.getElementById("admin-certs-list");
+  if (!cList) return;
+  const certs = (await apiFetch("/api/admin/certificates")).certificates || [];
+  cList.innerHTML = certs.length
+    ? certs
+        .map(
+          (ct) => `<div style="border:1px solid var(--border);border-radius:10px;padding:0.75rem;display:grid;gap:0.3rem;font-size:0.84rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+              <strong>${escapeHtml(ct.code)}</strong>
+              <span class="badge badge-green">${ct.percentage}%${ct.rank ? ` • #${ct.rank}` : ""}</span>
+            </div>
+            <div><strong>${escapeHtml(ct.student_name)}</strong> &mdash; ${escapeHtml(ct.assessment_title)}</div>
+            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm adm-view-cert" data-code="${escapeHtml(ct.code)}">Preview PNG</button>
+              <a href="/verify/${encodeURIComponent(ct.code)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Verify Link</a>
+              <button type="button" class="btn btn-danger btn-sm adm-revoke-cert" data-id="${ct.id}">Revoke</button>
+            </div>
+          </div>`
+        )
+        .join("")
+    : `<p style="color:var(--muted);font-size:0.88rem;">No certificates issued yet. Issue one from any test's Results modal!</p>`;
+
+  cList.querySelectorAll(".adm-view-cert").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const ct = certs.find((x) => x.code === b.getAttribute("data-code"));
+      if (!ct) return;
+      currentPosterFilename = `${ct.code}.png`;
+      currentPosterCaption = `Verified Certificate (${ct.code}) for ${ct.student_name}. Verify online: ${window.location.origin}/verify/${ct.code}`;
+      document.getElementById("poster-modal-title").textContent = `Certificate: ${ct.code}`;
+      await renderCertificateCanvas(document.getElementById("poster-canvas"), ct);
+      document.getElementById("poster-modal").classList.add("open");
+    });
+  });
+  cList.querySelectorAll(".adm-revoke-cert").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        await apiFetch(`/api/admin/certificates/${b.getAttribute("data-id")}`, { method: "DELETE" });
+        showToast("Certificate revoked.", "success");
+        await loadAdminScholarshipAndCerts();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+}
+
 async function refreshAll() {
   await Promise.all([
     loadOverview(),
@@ -1103,6 +1214,7 @@ async function refreshAll() {
     loadAssessments(),
     loadPayments(),
     loadCoupons(),
+    loadAdminScholarshipAndCerts(),
     loadAdminDoubts(),
     loadEnquiries(),
     loadAdminPrivacyRequests(),
@@ -1121,6 +1233,43 @@ async function init() {
 
   document.getElementById("q-modal-close").addEventListener("click", () => document.getElementById("q-modal").classList.remove("open"));
   document.getElementById("info-modal-close").addEventListener("click", () => document.getElementById("info-modal").classList.remove("open"));
+  document.getElementById("poster-modal-close")?.addEventListener("click", () => document.getElementById("poster-modal").classList.remove("open"));
+  document.getElementById("poster-download-btn")?.addEventListener("click", () => {
+    downloadCanvasPng(document.getElementById("poster-canvas"), currentPosterFilename);
+  });
+  document.getElementById("poster-copy-caption-btn")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(currentPosterCaption);
+      showToast("Social caption copied!", "success");
+    } catch {
+      showToast("Copy failed — select caption manually.", "error");
+    }
+  });
+  document.getElementById("scholarship-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await apiFetch("/api/admin/scholarship", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          is_active: document.getElementById("sch-f-active").checked,
+          badge_text: document.getElementById("sch-f-badge").value.trim(),
+          title: document.getElementById("sch-f-title").value.trim(),
+          subtitle: document.getElementById("sch-f-subtitle").value.trim(),
+          exam_date_iso: document.getElementById("sch-f-date").value.trim(),
+          duration_minutes: Number(document.getElementById("sch-f-duration").value || 45),
+          mode: document.getElementById("sch-f-mode").value.trim(),
+          syllabus_items: document.getElementById("sch-f-syllabus").value.split("\n").map((s) => s.trim()).filter(Boolean),
+          prizes: document.getElementById("sch-f-prizes").value.split("\n").map((s) => s.trim()).filter(Boolean),
+          reward_coupon_hint: document.getElementById("sch-f-coupon-hint").value.trim(),
+          registration_note: document.getElementById("sch-f-note").value.trim(),
+        }),
+      });
+      showToast(res.message, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
   document.getElementById("admin-refresh-btn").addEventListener("click", refreshAll);
 
   document.querySelectorAll(".pay-filter-btn").forEach((btn) => {

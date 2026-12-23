@@ -35,6 +35,7 @@ _TABLES_WITH_ID = {
     "doubt_replies",
     "privacy_requests",
     "coupons",
+    "certificates",
 }
 
 
@@ -531,6 +532,40 @@ CREATE TABLE IF NOT EXISTS coupons (
     FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS certificates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    student_id INTEGER NOT NULL,
+    assessment_id INTEGER NOT NULL,
+    attempt_id INTEGER NOT NULL UNIQUE,
+    student_name TEXT NOT NULL,
+    assessment_title TEXT NOT NULL,
+    score REAL NOT NULL DEFAULT 0.0,
+    total_marks REAL NOT NULL DEFAULT 0.0,
+    percentage REAL NOT NULL DEFAULT 0.0,
+    rank INTEGER,
+    issued_at TEXT NOT NULL,
+    FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE CASCADE,
+    FOREIGN KEY (attempt_id) REFERENCES attempts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS scholarship_campaign (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    is_active INTEGER NOT NULL DEFAULT 1,
+    badge_text TEXT NOT NULL,
+    title TEXT NOT NULL,
+    subtitle TEXT NOT NULL,
+    exam_date_iso TEXT NOT NULL,
+    duration_minutes INTEGER NOT NULL DEFAULT 45,
+    mode TEXT NOT NULL DEFAULT 'Online on Student Mission 2.0 Portal',
+    syllabus_items TEXT NOT NULL DEFAULT '[]',
+    prizes TEXT NOT NULL DEFAULT '[]',
+    reward_coupon_hint TEXT NOT NULL DEFAULT '',
+    registration_note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_rate_limits_key_time ON rate_limits (key, created_at);
 CREATE INDEX IF NOT EXISTS idx_otp_codes_lookup ON otp_codes (LOWER(email), purpose, consumed);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (id);
@@ -909,6 +944,39 @@ def init_db() -> None:
                         "Personally leads all Foundation, Navodaya/Sainik, and Competitive target batches with structured notes and timed mock analysis.",
                     ),
                 ],
+            )
+
+        # Seed Open Scholarship Test Campaign (Editable by Admin)
+        if conn.execute("SELECT COUNT(*) FROM scholarship_campaign").fetchone()[0] == 0:
+            default_dt = "2027-01-10T10:00:00+05:30"
+            conn.execute(
+                """INSERT INTO scholarship_campaign (
+                    id, is_active, badge_text, title, subtitle, exam_date_iso,
+                    duration_minutes, mode, syllabus_items, prizes, reward_coupon_hint,
+                    registration_note, updated_at
+                ) VALUES (1, 1, ?, ?, ?, ?, 45, ?, ?, ?, ?, ?, ?)""",
+                (
+                    "FREE OPEN SCHOLARSHIP TEST",
+                    "Sunday Mega Scholarship & Talent Test 2027",
+                    "Compete with top students in Foundation (Classes 6th–10th), Navodaya/Sainik Entrance & Competitive tracks. Win up to 100% Mock Test Scholarships and verified Certificates!",
+                    default_dt,
+                    "Online (Anti-Cheat Timed Portal Exam)",
+                    json.dumps([
+                        "Mathematics & Numerical Ability (15 Questions)",
+                        "Mental Ability & Logical Reasoning (15 Questions)",
+                        "General Science & GK / Current Affairs (10 Questions)",
+                        "English / Hindi Comprehension (5 Questions)",
+                    ]),
+                    json.dumps([
+                        "Rank 1–3: 100% FREE Paid Mock Test Series Unlock + Official Topper Poster",
+                        "Rank 4–10: 50% Scholarship Coupon Code + Certificate of Excellence",
+                        "75%+ Scorers: Verified Digital Certificate with Public Verification ID",
+                        "All Participants: Detailed Weak-Topic Radar & 7-Day Focus Plan",
+                    ]),
+                    "Top scorers receive exclusive scholarship coupon codes directly from Admin.",
+                    "Free entry for all students! Register via OTP on the Student Portal to participate.",
+                    now,
+                ),
             )
 
         # Seed Track Records (Editable by Admin)

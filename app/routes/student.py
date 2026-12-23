@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -1727,3 +1728,77 @@ def submit_privacy_request(
         "id": cur.lastrowid,
         "message": "Your privacy request has been submitted to the Grievance Officer / Admin.",
     }
+
+
+def _generate_cert_code() -> str:
+    year = datetime.now(timezone.utc).year
+    return f"SM2-{year}-{secrets.token_hex(3).upper()}"
+
+
+@router.get("/certificates")
+def list_my_certificates(
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """List verified achievement certificates earned by the student."""
+    rows = conn.execute(
+        """SELECT code, assessment_id, attempt_id, student_name, assessment_title,
+                  score, total_marks, percentage, rank, issued_at
+           FROM certificates WHERE student_id = ? ORDER BY id DESC""",
+        (student["id"],),
+    ).fetchall()
+    return {"certificates": [dict(r) for r in rows]}
+
+
+@router.post("/attempts/{attempt_id}/certificate")
+def claim_attempt_certificate(
+    attempt_id: int,
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Issue (or return existing) verified certificate for a qualifying attempt (>=75% or Top 3 rank)."""
+    sid = int(student["id"])
+    existing = conn.execute(
+        "SELECT * FROM certificates WHERE attempt_id = ? AND student_id = ?",
+        (attempt_id, sid),
+    ).fetchone()
+    if existing:
+        return {"certificate": dict(existing), "newly_issued": False}
+
+    att = conn.execute(
+        """SELECT atp.*, a.title AS assessment_title
+           FROM attempts atp JOIN assessments a ON a.id = atp.assessment_id
+           WHERE atp.id = ? AND atp.student_id = ?""",
+        (attempt_id, sid),
+    ).fetchone()
+    if not att:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attempt not found.")
+    if att["status"] == "in_progress":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Submit the test first before claiming a certificate.")
+
+    tm = float(att["total_marks"] or 0.0)
+    sc = float(att["score"] or 0.0)
+    pct = round((sc / tm) * 100, 1) if tm > 0 else 0.0
+    ranked = _compute_assessment_rankings(conn, int(att["assessment_id"]))
+    my_entry = next((e for e in ranked if int(e["student_id"]) == sid), None)
+    rank = my_entry["rank"] if my_entry else None
+
+    eligible = (pct >= 75.0) or (rank is not None and rank <= 3)
+    if not eligible:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Score 75%+ or finish in Top 3 to unlock an official Certificate of Excellence.",
+        )
+
+    code = _generate_cert_code()
+    now = utc_now_iso()
+    conn.execute(
+        """INSERT INTO certificates
+           (code, student_id, assessment_id, attempt_id, student_name, assessment_title,
+            score, total_marks, percentage, rank, issued_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (code, sid, int(att["assessment_id"]), attempt_id, student["name"], att["assessment_title"], sc, tm, pct, rank, now),
+    )
+    conn.commit()
+    created = conn.execute("SELECT * FROM certificates WHERE attempt_id = ?", (attempt_id,)).fetchone()
+    return {"certificate": dict(created), "newly_issued": True}

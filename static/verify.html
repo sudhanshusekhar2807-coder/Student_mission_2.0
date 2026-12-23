@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verify Certificate | Student Mission 2.0</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/png" href="/static/assets/logo-mark.png" />
+  <link rel="apple-touch-icon" href="/static/assets/logo-mark.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+  <script defer src="/static/js/pwa.js"></script>
+  <script defer src="/static/js/va.js"></script>
+  <script defer src="/_vercel/insights/script.js"></script>
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="/" class="brand">
+        <img class="brand-full-logo" src="/static/assets/logo-full.png" alt="Student Mission 2.0" />
+      </a>
+      <div class="nav-actions">
+        <a href="/scholarship" class="btn btn-amber btn-sm">Scholarship Test</a>
+        <a href="/student" class="btn btn-outline btn-sm">Student Portal</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container" style="max-width:680px;">
+      <div class="card" style="text-align:center;">
+        <span class="badge badge-indigo" style="margin:0 auto;">Official Verification Registry</span>
+        <h1 style="font-size:1.9rem;margin-top:0.35rem;">Verify Achievement Certificate</h1>
+        <p style="color:var(--muted);font-size:0.94rem;">Enter the unique Verification ID printed on any Student Mission 2.0 certificate to confirm its authenticity.</p>
+
+        <form id="verify-form" style="display:flex;gap:0.6rem;flex-wrap:wrap;justify-content:center;margin-top:0.5rem;">
+          <input id="verify-code-input" required maxlength="40" placeholder="e.g. SM2-2026-A8K3F2" style="flex:1;min-width:220px;padding:0.7rem 0.9rem;border:1px solid var(--border);border-radius:10px;text-transform:uppercase;font-weight:700;letter-spacing:0.04em;" />
+          <button type="submit" class="btn btn-primary">Verify Now</button>
+        </form>
+      </div>
+
+      <div id="verify-result" class="card hidden" style="margin-top:1.25rem;"></div>
+    </div>
+  </main>
+
+  <footer class="footer" style="margin-top:2rem;">
+    <div class="container" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;align-items:center;">
+      <span>&copy; Student Mission 2.0</span>
+      <div style="display:flex;gap:1rem;">
+        <a href="/">Home</a>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/static/js/verify.js"></script>
+</body>
+</html>

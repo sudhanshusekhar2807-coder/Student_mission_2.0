@@ -150,3 +150,14 @@ def serve_privacy_policy() -> FileResponse:
 @app.get("/terms")
 def serve_terms() -> FileResponse:
     return FileResponse(STATIC_DIR / "terms.html")
+
+
+@app.get("/scholarship")
+def serve_scholarship_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "scholarship.html")
+
+
+@app.get("/verify")
+@app.get("/verify/{code}")
+def serve_verify_page(code: str = "") -> FileResponse:
+    return FileResponse(STATIC_DIR / "verify.html")

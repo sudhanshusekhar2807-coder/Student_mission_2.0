@@ -37,7 +37,7 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res.ok && (url.pathname.startsWith("/static/") || ["/", "/student", "/admin", "/privacy", "/terms"].includes(url.pathname))) {
+        if (res.ok && (url.pathname.startsWith("/static/") || ["/", "/student", "/admin", "/privacy", "/terms", "/scholarship", "/verify"].includes(url.pathname))) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
         }
