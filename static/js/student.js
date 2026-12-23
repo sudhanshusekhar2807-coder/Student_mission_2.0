@@ -690,6 +690,7 @@ async function loadRevisionBank() {
               ${item.mastered ? `<span class="badge badge-green">Mastered</span>` : ""}
             </div>
             <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-sm rev-ai-btn" data-qid="${item.question_id}">AI Hint</button>
               <button type="button" class="btn ${item.bookmarked ? "btn-amber" : "btn-outline"} btn-sm rev-bm-btn" data-qid="${item.question_id}" data-val="${item.bookmarked ? "1" : "0"}">${item.bookmarked ? "Bookmarked" : "Bookmark"}</button>
               <button type="button" class="btn ${item.mastered ? "btn-outline" : "btn-success"} btn-sm rev-master-btn" data-qid="${item.question_id}" data-val="${item.mastered ? "1" : "0"}">${item.mastered ? "Unmark Mastered" : "Mark Mastered"}</button>
             </div>
@@ -708,11 +709,33 @@ async function loadRevisionBank() {
               .join("")}
           </div>
           ${item.explanation ? `<p style="font-size:0.85rem;color:var(--indigo);background:var(--indigo-soft);padding:0.6rem;border-radius:8px;"><strong>Explanation:</strong> ${escapeHtml(item.explanation)}</p>` : ""}
+          <div id="rev-ai-box-${item.question_id}" class="ai-box ${item.ai_hint ? "" : "hidden"}">
+            <span class="ai-badge">AI Tutor Hint</span>
+            <span class="ai-hint-text">${escapeHtml(item.ai_hint || "")}</span>
+          </div>
         </article>
       `
       )
       .join("");
 
+    el.querySelectorAll(".rev-ai-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const qid = b.getAttribute("data-qid");
+        const box = document.getElementById(`rev-ai-box-${qid}`);
+        b.disabled = true;
+        b.textContent = "Thinking...";
+        try {
+          const res = await apiFetch(`/api/student/questions/${qid}/ai-hint`, { method: "POST" });
+          box.querySelector(".ai-hint-text").textContent = res.hint;
+          box.classList.remove("hidden");
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          b.disabled = false;
+          b.textContent = "AI Hint";
+        }
+      });
+    });
     el.querySelectorAll(".rev-bm-btn").forEach((b) => {
       b.addEventListener("click", async () => {
         const next = b.getAttribute("data-val") !== "1";
@@ -842,11 +865,18 @@ async function loadStudentDoubts() {
                 <span class="badge badge-indigo">${escapeHtml(d.subject)}</span>
                 <span class="badge badge-slate">${escapeHtml(d.group_name || "General")}</span>
               </div>
-              ${d.student_id === meId && d.status === "open" ? `<button type="button" class="btn btn-success btn-sm stu-resolve-dbt" data-id="${d.id}" style="padding:0.2rem 0.55rem;font-size:0.76rem;">Mark Resolved</button>` : ""}
+              <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline btn-sm stu-ai-dbt" data-id="${d.id}" style="padding:0.2rem 0.55rem;font-size:0.76rem;">Get AI Hint</button>
+                ${d.student_id === meId && d.status === "open" ? `<button type="button" class="btn btn-success btn-sm stu-resolve-dbt" data-id="${d.id}" style="padding:0.2rem 0.55rem;font-size:0.76rem;">Mark Resolved</button>` : ""}
+              </div>
             </div>
             <strong>${escapeHtml(d.title)}</strong>
             <p style="font-size:0.88rem;color:var(--muted);white-space:pre-line;">${escapeHtml(d.body)}</p>
             ${d.has_image ? `<img class="doubt-img" src="/api/student/doubts/${d.id}/image" alt="Doubt attachment" />` : ""}
+            <div id="dbt-ai-box-${d.id}" class="ai-box ${d.ai_hint ? "" : "hidden"}">
+              <span class="ai-badge">AI Tutor Hint (Verify with Faculty)</span>
+              <span class="ai-hint-text">${escapeHtml(d.ai_hint || "")}</span>
+            </div>
             <small style="color:var(--muted);font-size:0.76rem;">Asked by ${escapeHtml(d.student_name)} &bull; ${escapeHtml(formatDate(d.created_at))}</small>
             ${
               d.replies.length
@@ -874,6 +904,24 @@ async function loadStudentDoubts() {
           .join("")
       : `<p style="color:var(--muted);font-size:0.9rem;">No doubts posted yet. Ask your first question!</p>`;
 
+    el.querySelectorAll(".stu-ai-dbt").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const id = b.getAttribute("data-id");
+        const box = document.getElementById(`dbt-ai-box-${id}`);
+        b.disabled = true;
+        b.textContent = "Thinking...";
+        try {
+          const res = await apiFetch(`/api/student/doubts/${id}/ai-hint`, { method: "POST" });
+          box.querySelector(".ai-hint-text").textContent = res.hint;
+          box.classList.remove("hidden");
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          b.disabled = false;
+          b.textContent = "Get AI Hint";
+        }
+      });
+    });
     el.querySelectorAll(".stu-resolve-dbt").forEach((b) => {
       b.addEventListener("click", async () => {
         try {

@@ -1077,6 +1077,38 @@ th {
 .scorecard-print-header {
   display: none;
 }
+.ai-box {
+  background: linear-gradient(135deg, #f5f3ff 0%, #eff6ff 100%);
+  border: 1px solid #c7d2fe;
+  border-radius: 10px;
+  padding: 0.75rem 0.9rem;
+  font-size: 0.86rem;
+  color: #1e293b;
+  white-space: pre-line;
+  display: grid;
+  gap: 0.3rem;
+}
+.ai-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  background: #ede9fe;
+  color: #5b21b6;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  width: fit-content;
+}
+.ai-preview-item {
+  border: 1px solid #c7d2fe;
+  border-radius: 10px;
+  padding: 0.75rem;
+  background: #fff;
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.86rem;
+}
 
 @media print {
   .portal-sidebar,

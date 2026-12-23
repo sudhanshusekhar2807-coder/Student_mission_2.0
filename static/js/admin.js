@@ -4,6 +4,8 @@ import { getTurnstileToken, isTurnstileActive, renderTurnstile, resetTurnstile }
 let allGroups = [];
 let currentPayFilter = "";
 let currentDoubtFilter = "";
+let aiPreviewQuestions = [];
+let aiEnabledFlag = false;
 
 function showAuth(show) {
   document.getElementById("auth-screen").classList.toggle("hidden", !show);
@@ -78,6 +80,11 @@ async function loadOverview() {
   if (dbBadge) dbBadge.textContent = d.open_doubts || 0;
   const prBadge = document.getElementById("nav-privacy-badge");
   if (prBadge) prBadge.textContent = d.pending_privacy_requests || 0;
+  aiEnabledFlag = Boolean(d.ai_enabled);
+  const aiBadge = document.getElementById("ai-status-badge");
+  if (aiBadge) {
+    aiBadge.textContent = aiEnabledFlag ? `Ready (${d.ai_model || "Gemini"})` : "Add GEMINI_API_KEY in Vercel";
+  }
   document.getElementById("kpi-grid").innerHTML = `
     <div class="kpi-card"><small>Students</small><strong>${d.students}</strong></div>
     <div class="kpi-card"><small>Active Batches</small><strong>${d.batches}</strong></div>
@@ -486,6 +493,10 @@ async function openQuestionModal(assessmentId) {
   const a = data.assessment;
   document.getElementById("q-assessment-id").value = assessmentId;
   document.getElementById("q-modal-title").textContent = `Questions: ${a.title}`;
+  aiPreviewQuestions = [];
+  document.getElementById("ai-preview-wrap")?.classList.add("hidden");
+  const aiListReset = document.getElementById("ai-preview-list");
+  if (aiListReset) aiListReset.innerHTML = "";
   const qs = a.questions || [];
   document.getElementById("q-existing-count").textContent = qs.length;
   const list = document.getElementById("q-existing-list");
@@ -1500,6 +1511,92 @@ async function init() {
       await loadAssessments();
     } catch (err) {
       showToast(err.message, "error");
+    }
+  });
+
+  // AI Question Generator (Gemini)
+  document.getElementById("ai-generate-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const aid = document.getElementById("q-assessment-id").value;
+    const genBtn = document.getElementById("ai-gen-btn");
+    const prevText = genBtn.textContent;
+    genBtn.disabled = true;
+    genBtn.textContent = "Generating with AI...";
+    try {
+      const res = await apiFetch(`/api/admin/assessments/${aid}/questions/ai-generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          topic: document.getElementById("ai-topic").value.trim(),
+          exam_level: document.getElementById("ai-level").value,
+          difficulty: document.getElementById("ai-diff").value,
+          count: Number(document.getElementById("ai-count").value || 5),
+          language: document.getElementById("ai-lang").value,
+          marks: Number(document.getElementById("ai-marks").value || 2),
+        }),
+      });
+      aiPreviewQuestions = res.questions || [];
+      document.getElementById("ai-preview-count").textContent = aiPreviewQuestions.length;
+      const pList = document.getElementById("ai-preview-list");
+      pList.innerHTML = aiPreviewQuestions
+        .map(
+          (q, idx) => `
+          <label class="ai-preview-item" style="cursor:pointer;">
+            <div style="display:flex;gap:0.5rem;align-items:flex-start;">
+              <input type="checkbox" class="ai-q-check" data-idx="${idx}" checked style="margin-top:0.2rem;flex-shrink:0;" />
+              <div style="display:grid;gap:0.2rem;">
+                <strong>Q${idx + 1}. ${escapeHtml(q.question_text)}</strong>
+                <span style="color:var(--muted);font-size:0.8rem;">
+                  A) ${escapeHtml(q.option_a)} &bull; B) ${escapeHtml(q.option_b)} &bull;
+                  C) ${escapeHtml(q.option_c)} &bull; D) ${escapeHtml(q.option_d)}
+                </span>
+                <span style="color:var(--emerald);font-weight:600;font-size:0.78rem;">Ans: ${escapeHtml(q.correct_option)} (${q.marks} Marks)</span>
+                ${q.explanation ? `<span style="color:var(--indigo);font-size:0.78rem;">${escapeHtml(q.explanation)}</span>` : ""}
+              </div>
+            </div>
+          </label>
+        `
+        )
+        .join("");
+      document.getElementById("ai-preview-wrap").classList.remove("hidden");
+      showToast(res.message, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      genBtn.disabled = false;
+      genBtn.textContent = prevText;
+    }
+  });
+
+  document.getElementById("ai-save-selected-btn")?.addEventListener("click", async () => {
+    const aid = document.getElementById("q-assessment-id").value;
+    const selected = Array.from(document.querySelectorAll(".ai-q-check:checked"))
+      .map((cb) => aiPreviewQuestions[Number(cb.getAttribute("data-idx"))])
+      .filter(Boolean);
+    if (!selected.length) {
+      showToast("Select at least one generated question to save.", "error");
+      return;
+    }
+    const saveBtn = document.getElementById("ai-save-selected-btn");
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Saving...";
+    try {
+      const res = await apiFetch(`/api/admin/assessments/${aid}/questions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ questions: selected }),
+      });
+      aiPreviewQuestions = [];
+      document.getElementById("ai-preview-wrap").classList.add("hidden");
+      document.getElementById("ai-preview-list").innerHTML = "";
+      showToast(res.message, "success");
+      await openQuestionModal(aid);
+      await loadAssessments();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Save Selected Questions";
     }
   });
 

@@ -25,6 +25,7 @@ from app.deps import (
     serve_stored_file,
     validate_external_url,
 )
+from app.ai_service import generate_mcqs, get_gemini_model, is_ai_configured
 from app.email_service import send_batch_alert_email, send_doubt_reply_email, send_payment_status_email
 from app.storage import delete_bytes
 
@@ -93,6 +94,15 @@ class QuestionInput(BaseModel):
 
 class BulkQuestionsInput(BaseModel):
     questions: list[QuestionInput]
+
+
+class AIQuestionGenerateInput(BaseModel):
+    topic: str = Field(..., min_length=3, max_length=500)
+    count: int = Field(default=5, ge=1, le=20)
+    difficulty: str = Field(default="Medium", pattern="^(Easy|Medium|Hard|Mixed)$")
+    exam_level: str = Field(default="Foundation (Classes 6th-10th)", min_length=2, max_length=120)
+    marks: float = Field(default=2.0, gt=0, le=10.0)
+    language: str = Field(default="English", pattern="^(English|Hindi|Bilingual \\(English \\+ Hindi\\))$")
 
 
 class PaymentReviewInput(BaseModel):
@@ -241,6 +251,8 @@ def admin_dashboard(conn: sqlite3.Connection = Depends(get_db)) -> dict:
         "pending_privacy_requests": conn.execute(
             "SELECT COUNT(*) FROM privacy_requests WHERE status IN ('pending', 'in_review')"
         ).fetchone()[0],
+        "ai_enabled": is_ai_configured(),
+        "ai_model": get_gemini_model(),
     }
 
 
@@ -887,6 +899,41 @@ def add_questions(
     count = _insert_questions(conn, assessment_id, payload.questions)
     conn.commit()
     return {"added": count, "message": f"Added {count} question(s)."}
+
+
+@router.post("/assessments/{assessment_id}/questions/ai-generate")
+def ai_generate_questions_preview(
+    assessment_id: int,
+    payload: AIQuestionGenerateInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Generate MCQ questions via Gemini AI for admin review before saving."""
+    if not conn.execute("SELECT id FROM assessments WHERE id = ?", (assessment_id,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found.")
+    questions = generate_mcqs(
+        topic=payload.topic,
+        count=payload.count,
+        difficulty=payload.difficulty,
+        exam_level=payload.exam_level,
+        marks=payload.marks,
+        language=payload.language,
+    )
+    log_audit_event(
+        conn,
+        admin["id"],
+        "ai_generate_questions",
+        "assessment",
+        assessment_id,
+        f"count={len(questions)} diff={payload.difficulty} topic={payload.topic[:80]}",
+    )
+    conn.commit()
+    return {
+        "questions": questions,
+        "count": len(questions),
+        "model": get_gemini_model(),
+        "message": f"Generated {len(questions)} question(s). Review and click Save Selected to add them.",
+    }
 
 
 @router.post("/assessments/{assessment_id}/questions/csv", status_code=status.HTTP_201_CREATED)

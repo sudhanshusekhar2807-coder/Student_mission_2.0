@@ -10,6 +10,8 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
 
+from app.ai_service import generate_doubt_hint, generate_question_hint
+from app.auth import check_rate_limit_db, record_rate_limit_hit_db
 from app.database import get_db, utc_now_iso
 from app.deps import (
     ALLOWED_IMAGE_EXTS,
@@ -757,7 +759,7 @@ def get_revision_bank(
     wrong_rows = conn.execute(
         f"""SELECT q.id AS question_id, q.assessment_id, q.question_text,
                    q.option_a, q.option_b, q.option_c, q.option_d,
-                   q.correct_option, q.explanation, q.marks,
+                   q.correct_option, q.explanation, q.ai_hint, q.marks,
                    a.title AS assessment_title, a.type AS assessment_type,
                    aa.selected_option, atp.submitted_at
             FROM attempt_answers aa
@@ -774,7 +776,7 @@ def get_revision_bank(
     bm_rows = conn.execute(
         f"""SELECT rb.question_id, rb.bookmarked, rb.mastered, rb.updated_at,
                    q.assessment_id, q.question_text, q.option_a, q.option_b, q.option_c, q.option_d,
-                   q.correct_option, q.explanation, q.marks,
+                   q.correct_option, q.explanation, q.ai_hint, q.marks,
                    a.title AS assessment_title, a.type AS assessment_type
             FROM revision_bookmarks rb
             JOIN questions q ON q.id = rb.question_id
@@ -802,6 +804,7 @@ def get_revision_bank(
                 "option_d": wr["option_d"],
                 "correct_option": wr["correct_option"],
                 "explanation": wr["explanation"],
+                "ai_hint": wr["ai_hint"] or "",
                 "marks": float(wr["marks"] or 1.0),
                 "last_selected": wr["selected_option"],
                 "wrong_count": 1,
@@ -827,6 +830,7 @@ def get_revision_bank(
                 "option_d": bm["option_d"],
                 "correct_option": bm["correct_option"],
                 "explanation": bm["explanation"],
+                "ai_hint": bm["ai_hint"] or "",
                 "marks": float(bm["marks"] or 1.0),
                 "last_selected": None,
                 "wrong_count": 0,
@@ -893,6 +897,96 @@ def update_question_revision(
     )
     conn.commit()
     return {"question_id": question_id, "bookmarked": new_bm, "mastered": new_m}
+
+
+@router.post("/questions/{question_id}/ai-hint")
+def get_question_ai_hint(
+    question_id: int,
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Generate (or return cached) AI Tutor step-by-step hint for an already-attempted MCQ."""
+    sid = int(student["id"])
+    q_row = conn.execute(
+        """SELECT q.*, a.target_all, a.id AS a_id
+           FROM questions q JOIN assessments a ON a.id = q.assessment_id
+           WHERE q.id = ? AND a.is_published = 1""",
+        (question_id,),
+    ).fetchone()
+    if not q_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found.")
+    if not student_can_access(conn, sid, q_row["target_all"], "assessment_groups", "assessment_id", int(q_row["a_id"])):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Question not accessible for your group.")
+
+    # Prevent live-exam cheating: only allow AI hints after student has submitted this assessment
+    attempted = conn.execute(
+        "SELECT id FROM attempts WHERE student_id = ? AND assessment_id = ? AND status != 'in_progress' LIMIT 1",
+        (sid, int(q_row["a_id"])),
+    ).fetchone()
+    if not attempted:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="AI Hints unlock after you submit this quiz or mock test.",
+        )
+
+    cached = (q_row["ai_hint"] or "").strip()
+    if cached:
+        return {"question_id": question_id, "hint": cached, "cached": True}
+
+    check_rate_limit_db(
+        conn, f"ai_hint:stu:{sid}", max_attempts=15, window_seconds=3600,
+        detail="Hourly AI hint limit reached (15/hr). Please try again later.",
+    )
+    check_rate_limit_db(
+        conn, "ai_hint:global:day", max_attempts=200, window_seconds=86400,
+        detail="Daily AI Tutor quota reached. Please try again tomorrow.",
+    )
+    hint = generate_question_hint(
+        question_text=q_row["question_text"],
+        option_a=q_row["option_a"],
+        option_b=q_row["option_b"],
+        option_c=q_row["option_c"],
+        option_d=q_row["option_d"],
+        correct_option=q_row["correct_option"],
+        explanation=q_row["explanation"] or "",
+    )
+    conn.execute("UPDATE questions SET ai_hint = ? WHERE id = ?", (hint, question_id))
+    record_rate_limit_hit_db(conn, f"ai_hint:stu:{sid}", window_seconds=3600)
+    record_rate_limit_hit_db(conn, "ai_hint:global:day", window_seconds=86400)
+    return {"question_id": question_id, "hint": hint, "cached": False}
+
+
+@router.post("/doubts/{doubt_id}/ai-hint")
+def get_doubt_ai_hint(
+    doubt_id: int,
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Generate (or return cached) AI Tutor guided hint for a student doubt."""
+    sid = int(student["id"])
+    row = conn.execute("SELECT * FROM doubts WHERE id = ?", (doubt_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Doubt not found.")
+    if not _student_can_access_doubt(conn, sid, row):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to this doubt.")
+
+    cached = (row["ai_hint"] or "").strip()
+    if cached:
+        return {"doubt_id": doubt_id, "hint": cached, "cached": True}
+
+    check_rate_limit_db(
+        conn, f"ai_hint:stu:{sid}", max_attempts=15, window_seconds=3600,
+        detail="Hourly AI hint limit reached (15/hr). Please try again later.",
+    )
+    check_rate_limit_db(
+        conn, "ai_hint:global:day", max_attempts=200, window_seconds=86400,
+        detail="Daily AI Tutor quota reached. Please try again tomorrow.",
+    )
+    hint = generate_doubt_hint(subject=row["subject"], title=row["title"], body=row["body"])
+    conn.execute("UPDATE doubts SET ai_hint = ? WHERE id = ?", (hint, doubt_id))
+    record_rate_limit_hit_db(conn, f"ai_hint:stu:{sid}", window_seconds=3600)
+    record_rate_limit_hit_db(conn, "ai_hint:global:day", window_seconds=86400)
+    return {"doubt_id": doubt_id, "hint": hint, "cached": False}
 
 
 def _serialize_doubts(conn: sqlite3.Connection, doubt_rows: list) -> list[dict]:

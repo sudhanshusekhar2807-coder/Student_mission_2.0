@@ -763,6 +763,65 @@
           <button type="submit" class="btn btn-primary btn-sm">Add Question</button>
         </form>
 
+        <form id="ai-generate-form" class="form-grid" style="background:linear-gradient(135deg,#f5f3ff 0%,#eff6ff 100%);padding:1rem;border-radius:12px;border:1px solid #c7d2fe;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+            <strong>AI Question Generator (Gemini)</strong>
+            <span id="ai-status-badge" class="ai-badge">AI Ready</span>
+          </div>
+          <p style="font-size:0.78rem;color:var(--muted);">Enter a topic or syllabus line — preview generated MCQs, uncheck any you don&rsquo;t want, then save straight into this test.</p>
+          <div class="field">
+            <label for="ai-topic">Topic / Chapter *</label>
+            <input id="ai-topic" required minlength="3" maxlength="500" placeholder="e.g. Class 8 Percentage, Profit &amp; Loss (Navodaya level)" />
+          </div>
+          <div class="form-row-2">
+            <div class="field">
+              <label for="ai-level">Exam Level</label>
+              <select id="ai-level">
+                <option value="Foundation (Classes 6th-10th)">Foundation (6th–10th)</option>
+                <option value="Navodaya &amp; Sainik School Entrance">Navodaya / Sainik Entrance</option>
+                <option value="SSC, Railway &amp; State Govt">SSC / Railway / State Govt</option>
+                <option value="Banking &amp; Quantitative Aptitude">Banking &amp; Aptitude</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ai-diff">Difficulty</label>
+              <select id="ai-diff">
+                <option value="Easy">Easy</option>
+                <option value="Medium" selected>Medium</option>
+                <option value="Hard">Hard</option>
+                <option value="Mixed">Mixed</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="field">
+              <label for="ai-count">Questions (1–20)</label>
+              <input id="ai-count" type="number" min="1" max="20" value="5" required />
+            </div>
+            <div class="field">
+              <label for="ai-lang">Language</label>
+              <select id="ai-lang">
+                <option value="English">English</option>
+                <option value="Hindi">Hindi</option>
+                <option value="Bilingual (English + Hindi)">Bilingual (English + Hindi)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="ai-marks">Marks per Question</label>
+            <input id="ai-marks" type="number" step="0.5" min="0.5" max="10" value="2" required />
+          </div>
+          <button id="ai-gen-btn" type="submit" class="btn btn-primary btn-sm">Generate MCQs with AI</button>
+
+          <div id="ai-preview-wrap" class="hidden" style="display:grid;gap:0.65rem;margin-top:0.35rem;border-top:1px solid #c7d2fe;padding-top:0.75rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <strong style="font-size:0.86rem;">Preview Generated Questions (<span id="ai-preview-count">0</span>)</strong>
+              <button id="ai-save-selected-btn" type="button" class="btn btn-success btn-sm">Save Selected Questions</button>
+            </div>
+            <div id="ai-preview-list" style="display:grid;gap:0.5rem;max-height:320px;overflow-y:auto;"></div>
+          </div>
+        </form>
+
         <form id="csv-upload-form" style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;background:#fff;padding:0.85rem;border-radius:10px;border:1px dashed var(--indigo);">
           <div style="flex:1;min-width:220px;">
             <strong style="font-size:0.86rem;">Bulk Import CSV</strong>

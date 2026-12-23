@@ -318,6 +318,7 @@ CREATE TABLE IF NOT EXISTS questions (
     correct_option TEXT NOT NULL CHECK(correct_option IN ('A', 'B', 'C', 'D')),
     marks REAL NOT NULL DEFAULT 1.0,
     explanation TEXT NOT NULL DEFAULT '',
+    ai_hint TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE CASCADE
 );
@@ -474,6 +475,7 @@ CREATE TABLE IF NOT EXISTS doubts (
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     image_path TEXT NOT NULL DEFAULT '',
+    ai_hint TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'resolved')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -570,6 +572,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'new'")
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS admin_note TEXT NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS updated_at TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE questions ADD COLUMN IF NOT EXISTS ai_hint TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE doubts ADD COLUMN IF NOT EXISTS ai_hint TEXT NOT NULL DEFAULT ''")
         else:
             conn.executescript(SQLITE_SCHEMA_SQL)
             user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
@@ -592,6 +596,12 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE enquiries ADD COLUMN admin_note TEXT NOT NULL DEFAULT ''")
             if "updated_at" not in enq_cols:
                 conn.execute("ALTER TABLE enquiries ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+            q_cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)").fetchall()}
+            if "ai_hint" not in q_cols:
+                conn.execute("ALTER TABLE questions ADD COLUMN ai_hint TEXT NOT NULL DEFAULT ''")
+            dbt_cols = {r[1] for r in conn.execute("PRAGMA table_info(doubts)").fetchall()}
+            if "ai_hint" not in dbt_cols:
+                conn.execute("ALTER TABLE doubts ADD COLUMN ai_hint TEXT NOT NULL DEFAULT ''")
 
         now = utc_now_iso()
 

@@ -274,3 +274,113 @@ def test_dpdp_self_service_export_and_deletion_request(client: TestClient) -> No
     )
     assert rev.status_code == 200
     assert client.get("/api/admin/dashboard").json()["pending_privacy_requests"] == 1
+
+
+def test_ai_question_generator_and_student_ai_hints_with_cache_and_guards(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    _login(client, "admin@studentmission.in", "Admin@123")
+    aid, qids = _create_quiz_with_questions(client, target_all=True)
+
+    # Without GEMINI_API_KEY, dashboard reports ai_enabled=False and generator returns clean 503
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert client.get("/api/admin/dashboard").json()["ai_enabled"] is False
+    missing_res = client.post(
+        f"/api/admin/assessments/{aid}/questions/ai-generate",
+        json={"topic": "Class 8 Algebra", "count": 2, "difficulty": "Medium"},
+    )
+    assert missing_res.status_code == 503
+
+    # Mock Gemini HTTP response for MCQ generation
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    assert client.get("/api/admin/dashboard").json()["ai_enabled"] is True
+
+    fake_mcq_resp = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "text": json.dumps(
+                                {
+                                    "questions": [
+                                        {
+                                            "question_text": "Solve: 2x + 4 = 10",
+                                            "option_a": "x = 2",
+                                            "option_b": "x = 3",
+                                            "option_c": "x = 4",
+                                            "option_d": "x = 5",
+                                            "correct_option": "B",
+                                            "explanation": "2x = 6 so x = 3.",
+                                        }
+                                    ]
+                                }
+                            )
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+    with patch("app.ai_service._call_gemini", return_value=fake_mcq_resp) as mock_call:
+        gen = client.post(
+            f"/api/admin/assessments/{aid}/questions/ai-generate",
+            json={"topic": "Linear equations", "count": 1, "difficulty": "Easy", "marks": 3},
+        )
+        assert gen.status_code == 200, gen.text
+        data = gen.json()
+        assert data["count"] == 1
+        assert data["questions"][0]["correct_option"] == "B"
+        assert data["questions"][0]["marks"] == 3.0
+        assert mock_call.called
+
+    # Student cannot get AI hint for a question BEFORE submitting the assessment (anti-cheat)
+    _logout(client)
+    _login(client, "student@studentmission.in", "Student@123")
+    blocked = client.post(f"/api/student/questions/{qids[0]}/ai-hint")
+    assert blocked.status_code == 403
+
+    # Submit the quiz, then request AI hint -> generated once, second call served from cache
+    start = client.post(f"/api/student/assessments/{aid}/start").json()
+    client.post(
+        f"/api/student/attempts/{start['attempt']['id']}/submit",
+        json={"answers": {str(qids[0]): "A", str(qids[1]): "C"}},
+    )
+    with patch("app.routes.student.generate_question_hint", return_value="Hint: Multiply 6 by 7.") as mock_qh:
+        h1 = client.post(f"/api/student/questions/{qids[0]}/ai-hint")
+        assert h1.status_code == 200
+        assert h1.json()["cached"] is False
+        assert "Multiply 6 by 7" in h1.json()["hint"]
+
+        h2 = client.post(f"/api/student/questions/{qids[0]}/ai-hint")
+        assert h2.status_code == 200
+        assert h2.json()["cached"] is True
+        assert mock_qh.call_count == 1  # second hit served from DB cache!
+
+    # Doubt AI hint cached + group-isolated
+    dbt = client.post(
+        "/api/student/doubts",
+        data={
+            "subject": "Math",
+            "group_id": "1",
+            "title": "Ratio doubt",
+            "body": "Divide 100 in ratio 2:3.",
+        },
+    ).json()
+    did = dbt["id"]
+    with patch("app.routes.student.generate_doubt_hint", return_value="Sum parts 2+3=5, then 100/5=20.") as mock_dh:
+        dh1 = client.post(f"/api/student/doubts/{did}/ai-hint")
+        assert dh1.status_code == 200
+        assert dh1.json()["cached"] is False
+        dh2 = client.post(f"/api/student/doubts/{did}/ai-hint")
+        assert dh2.status_code == 200
+        assert dh2.json()["cached"] is True
+        assert mock_dh.call_count == 1
+
+    # Priya (group 2) cannot request AI hint on Group 1 doubt
+    _logout(client)
+    _login(client, "priya@studentmission.in", "Student@123")
+    assert client.post(f"/api/student/doubts/{did}/ai-hint").status_code == 403
+
