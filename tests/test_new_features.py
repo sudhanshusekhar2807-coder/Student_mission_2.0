@@ -1,0 +1,276 @@
+"""Tests for features #1, #2, #3, #5, #6, and #7 (analytics/leaderboard, email alerts,
+wrong-answer revision bank, doubt desk, enquiry pipeline + safe CSV exports, DPDP self-service).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    db_file = tmp_path / "test_sm_features.db"
+    upload_dir = tmp_path / "uploads"
+    monkeypatch.setenv("SM_DB_PATH", str(db_file))
+    monkeypatch.setenv("SM_UPLOAD_DIR", str(upload_dir))
+    monkeypatch.setenv("SM_SECRET_KEY", "test-secret-key-for-pytest-new-features")
+
+    from app.main import app
+
+    with TestClient(app) as tc:
+        yield tc
+
+
+def _login(tc: TestClient, email: str, password: str) -> None:
+    res = tc.post("/api/auth/login", json={"email": email, "password": password})
+    assert res.status_code == 200, res.text
+
+
+def _logout(tc: TestClient) -> None:
+    tc.post("/api/auth/logout")
+    tc.cookies.clear()
+
+
+def _create_quiz_with_questions(tc: TestClient, target_all: bool = True, group_ids: str = "") -> tuple[int, list[int]]:
+    res = tc.post(
+        "/api/admin/assessments",
+        data={
+            "title": "Feature Test Quiz",
+            "description": "Testing analytics and revision",
+            "type": "quiz",
+            "time_limit_minutes": "15",
+            "negative_marking": "0.25",
+            "allow_retakes": "true",
+            "target_all": "true" if target_all else "false",
+            "group_ids": group_ids,
+            "is_published": "true",
+        },
+    )
+    assert res.status_code == 201, res.text
+    aid = res.json()["id"]
+    q_res = tc.post(
+        f"/api/admin/assessments/{aid}/questions",
+        json={
+            "questions": [
+                {
+                    "question_text": "What is 6 * 7?",
+                    "option_a": "40",
+                    "option_b": "42",
+                    "option_c": "44",
+                    "option_d": "48",
+                    "correct_option": "B",
+                    "marks": 2,
+                    "explanation": "6 times 7 equals 42.",
+                },
+                {
+                    "question_text": "Capital of India?",
+                    "option_a": "Mumbai",
+                    "option_b": "Kolkata",
+                    "option_c": "New Delhi",
+                    "option_d": "Chennai",
+                    "correct_option": "C",
+                    "marks": 2,
+                    "explanation": "New Delhi is the capital of India.",
+                },
+            ]
+        },
+    )
+    assert q_res.status_code == 201, q_res.text
+    detail = tc.get(f"/api/admin/assessments/{aid}").json()["assessment"]
+    return aid, [q["id"] for q in detail["questions"]]
+
+
+def test_analytics_leaderboard_privacy_and_revision_bank(client: TestClient) -> None:
+    _login(client, "admin@studentmission.in", "Admin@123")
+    aid, qids = _create_quiz_with_questions(client, target_all=True)
+    _logout(client)
+
+    # Student 1 gets 1 right, 1 wrong
+    _login(client, "student@studentmission.in", "Student@123")
+    with patch("app.routes.student.send_test_result_email") as mock_mail:
+        s1 = client.post(f"/api/student/assessments/{aid}/start").json()
+        sub1 = client.post(
+            f"/api/student/attempts/{s1['attempt']['id']}/submit",
+            json={"answers": {str(qids[0]): "B", str(qids[1]): "A"}},
+        )
+        assert sub1.status_code == 200
+        assert mock_mail.called
+    _logout(client)
+
+    # Student 2 opts out of leaderboard name display and gets both right
+    _login(client, "priya@studentmission.in", "Student@123")
+    pref = client.patch("/api/student/privacy/preferences", json={"show_on_leaderboard": False})
+    assert pref.status_code == 200
+    s2 = client.post(f"/api/student/assessments/{aid}/start").json()
+    sub2 = client.post(
+        f"/api/student/attempts/{s2['attempt']['id']}/submit",
+        json={"answers": {str(qids[0]): "B", str(qids[1]): "C"}},
+    )
+    assert sub2.status_code == 200
+    _logout(client)
+
+    # Student 1 inspects analytics, leaderboard (Priya anonymized), scorecard rank, and revision bank
+    _login(client, "student@studentmission.in", "Student@123")
+    an = client.get("/api/student/analytics").json()
+    assert an["summary"]["tests_taken"] == 1
+    assert an["summary"]["total_correct"] == 1
+    assert an["summary"]["total_wrong"] == 1
+    assert an["summary"]["accuracy_pct"] == 50.0
+
+    lb = client.get(f"/api/student/assessments/{aid}/leaderboard").json()
+    assert lb["total_participants"] == 2
+    assert lb["entries"][0]["display_name"] == "Anonymous Learner"
+    assert lb["entries"][0]["is_me"] is False
+    assert lb["entries"][1]["is_me"] is True
+    assert lb["my_rank"] == 2
+
+    attempt_detail = client.get(f"/api/student/attempts/{s1['attempt']['id']}").json()
+    assert attempt_detail["rank"] == 2
+    assert attempt_detail["total_participants"] == 2
+
+    rev = client.get("/api/student/revision-bank?filter=wrong").json()
+    assert rev["counts"]["wrong"] == 1
+    assert rev["items"][0]["question_id"] == qids[1]
+
+    # Bookmark Q0 and mark Q1 mastered
+    assert client.post(f"/api/student/questions/{qids[0]}/revision", json={"bookmarked": True}).status_code == 200
+    assert client.post(f"/api/student/questions/{qids[1]}/revision", json={"mastered": True}).status_code == 200
+    rev_bm = client.get("/api/student/revision-bank?filter=bookmarked").json()
+    assert [i["question_id"] for i in rev_bm["items"]] == [qids[0]]
+    rev_wrong_after = client.get("/api/student/revision-bank?filter=wrong").json()
+    assert rev_wrong_after["counts"]["wrong"] == 0
+    assert rev_wrong_after["counts"]["mastered"] == 1
+
+
+def test_doubt_desk_isolation_image_and_email(client: TestClient) -> None:
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+    # Student 1 (group 1) posts a group-1 doubt with PNG
+    _login(client, "student@studentmission.in", "Student@123")
+    d_res = client.post(
+        "/api/student/doubts",
+        data={
+            "subject": "Mathematics",
+            "group_id": "1",
+            "title": "Pythagoras triangle proof",
+            "body": "How do I find the hypotenuse when sides are 3 and 4?",
+        },
+        files={"image": ("diagram.png", png_bytes, "image/png")},
+    )
+    assert d_res.status_code == 201, d_res.text
+    did = d_res.json()["id"]
+    assert client.get(f"/api/student/doubts/{did}/image").status_code == 200
+    _logout(client)
+
+    # Student 2 (group 2) cannot see or fetch Student 1's group-1 doubt image
+    _login(client, "priya@studentmission.in", "Student@123")
+    p_list = client.get("/api/student/doubts").json()["doubts"]
+    assert all(d["id"] != did for d in p_list)
+    assert client.get(f"/api/student/doubts/{did}/image").status_code == 403
+    _logout(client)
+
+    # Admin replies, marks resolved, sends email notification
+    _login(client, "admin@studentmission.in", "Admin@123")
+    with patch("app.routes.admin.send_doubt_reply_email") as mock_doubt_mail:
+        r_res = client.post(
+            f"/api/admin/doubts/{did}/reply",
+            data={"body": "Use sqrt(3^2 + 4^2) = 5.", "mark_resolved": "true"},
+        )
+        assert r_res.status_code == 201
+        assert r_res.json()["status"] == "resolved"
+        assert mock_doubt_mail.called
+    assert client.delete(f"/api/admin/doubts/{did}").status_code == 200
+
+
+def test_enquiry_pipeline_csv_formula_safety_and_notice_email(client: TestClient) -> None:
+    # Public enquiry with potential CSV formula injection payload
+    e_res = client.post(
+        "/api/public/enquiries",
+        json={
+            "name": "=cmd|' /C calc'!A0",
+            "phone": "9988776655",
+            "target_program": "Foundation",
+            "mode": "Offline",
+            "message": "+SUM(1,2)",
+        },
+    )
+    assert e_res.status_code == 201
+    eid = e_res.json()["id"]
+
+    _login(client, "admin@studentmission.in", "Admin@123")
+    upd = client.patch(
+        f"/api/admin/enquiries/{eid}",
+        json={"status": "contacted", "admin_note": "Called parent, demo Friday"},
+    )
+    assert upd.status_code == 200
+    filtered = client.get("/api/admin/enquiries?status_filter=contacted").json()["enquiries"]
+    assert len(filtered) == 1
+    assert filtered[0]["admin_note"] == "Called parent, demo Friday"
+
+    # CSV export neutralizes leading '=' and '+'
+    csv_res = client.get("/api/admin/export/enquiries.csv")
+    assert csv_res.status_code == 200
+    text = csv_res.text
+    assert "'=cmd|" in text
+    assert "'+SUM(1,2)" in text
+
+    assert client.get("/api/admin/export/students.csv").status_code == 200
+    assert client.get("/api/admin/export/payments.csv").status_code == 200
+
+    # Notice notify_email hook invoked
+    with patch("app.routes.admin.send_batch_alert_email", return_value=2) as mock_batch:
+        n_res = client.post(
+            "/api/admin/notices",
+            json={
+                "title": "Holiday Alert",
+                "body": "Institute closed tomorrow.",
+                "priority": "urgent",
+                "target_all": True,
+                "group_ids": [],
+                "notify_email": True,
+            },
+        )
+        assert n_res.status_code == 201
+        assert n_res.json()["emailed_count"] == 2
+        assert mock_batch.called
+
+    assert client.delete(f"/api/admin/enquiries/{eid}").status_code == 200
+
+
+def test_dpdp_self_service_export_and_deletion_request(client: TestClient) -> None:
+    _login(client, "student@studentmission.in", "Student@123")
+    exp = client.get("/api/student/privacy/export")
+    assert exp.status_code == 200
+    assert "attachment" in exp.headers.get("content-disposition", "")
+    bundle = exp.json()
+    assert bundle["profile"]["email"] == "student@studentmission.in"
+    assert "password_hash" not in bundle["profile"]
+
+    req = client.post(
+        "/api/student/privacy/requests",
+        json={"request_type": "deletion", "details": "Moving out of town"},
+    )
+    assert req.status_code == 201
+    rid = req.json()["id"]
+
+    # Duplicate active request of same type rejected
+    dup = client.post(
+        "/api/student/privacy/requests",
+        json={"request_type": "deletion", "details": "Duplicate"},
+    )
+    assert dup.status_code == 409
+    _logout(client)
+
+    _login(client, "admin@studentmission.in", "Admin@123")
+    reqs = client.get("/api/admin/privacy-requests").json()["requests"]
+    assert any(r["id"] == rid for r in reqs)
+    rev = client.patch(
+        f"/api/admin/privacy-requests/{rid}",
+        json={"status": "in_review", "admin_note": "Verifying pending mock access"},
+    )
+    assert rev.status_code == 200
+    assert client.get("/api/admin/dashboard").json()["pending_privacy_requests"] == 1

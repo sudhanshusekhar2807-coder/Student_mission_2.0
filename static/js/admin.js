@@ -3,6 +3,7 @@ import { getTurnstileToken, isTurnstileActive, renderTurnstile, resetTurnstile }
 
 let allGroups = [];
 let currentPayFilter = "";
+let currentDoubtFilter = "";
 
 function showAuth(show) {
   document.getElementById("auth-screen").classList.toggle("hidden", !show);
@@ -27,7 +28,9 @@ function switchTab(tab) {
     quizzes: "Timed Quizzes Builder",
     mocks: "Paid Mock Tests & QR Setup",
     payments: "Payment Approvals Queue",
+    doubts: "Student Doubt Desk",
     enquiries: "Demo & Admission Enquiries",
+    privacy: "DPDP Privacy & Deletion Requests",
   };
   document.getElementById("admin-title").textContent = titles[tab] || "Admin Panel";
 }
@@ -71,6 +74,10 @@ function audienceBadge(item) {
 async function loadOverview() {
   const d = await apiFetch("/api/admin/dashboard");
   document.getElementById("nav-pending-badge").textContent = d.pending_payments;
+  const dbBadge = document.getElementById("nav-doubts-badge");
+  if (dbBadge) dbBadge.textContent = d.open_doubts || 0;
+  const prBadge = document.getElementById("nav-privacy-badge");
+  if (prBadge) prBadge.textContent = d.pending_privacy_requests || 0;
   document.getElementById("kpi-grid").innerHTML = `
     <div class="kpi-card"><small>Students</small><strong>${d.students}</strong></div>
     <div class="kpi-card"><small>Active Batches</small><strong>${d.batches}</strong></div>
@@ -80,7 +87,9 @@ async function loadOverview() {
     <div class="kpi-card"><small>Timed Quizzes</small><strong>${d.quizzes}</strong></div>
     <div class="kpi-card"><small>Paid Mock Tests</small><strong>${d.mock_tests}</strong></div>
     <div class="kpi-card"><small>Pending Approvals</small><strong style="color:var(--amber-dark);">${d.pending_payments}</strong></div>
+    <div class="kpi-card"><small>Open Doubts</small><strong style="color:var(--indigo);">${d.open_doubts || 0}</strong></div>
     <div class="kpi-card"><small>Demo Enquiries</small><strong>${d.enquiries}</strong></div>
+    <div class="kpi-card"><small>Privacy Requests</small><strong style="color:var(--rose);">${d.pending_privacy_requests || 0}</strong></div>
   `;
 }
 
@@ -439,14 +448,16 @@ async function loadAssessments() {
     );
     container.querySelectorAll(".view-res-btn").forEach((b) =>
       b.addEventListener("click", async () => {
+        const aid = b.getAttribute("data-id");
         try {
-          const dataRes = await apiFetch(`/api/admin/assessments/${b.getAttribute("data-id")}/results`);
+          const dataRes = await apiFetch(`/api/admin/assessments/${aid}/results`);
           const rows = dataRes.results || [];
+          const exportBtn = `<div style="margin-bottom:0.75rem;text-align:right;"><a href="/api/admin/export/assessments/${aid}/results.csv" class="btn btn-outline btn-sm">Export Results CSV</a></div>`;
           const html = rows.length
-            ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Score</th><th>Status</th><th>Date</th></tr></thead><tbody>${rows
+            ? `${exportBtn}<div class="table-wrap"><table><thead><tr><th>Rank</th><th>Student</th><th>Score</th><th>Status</th><th>Date</th></tr></thead><tbody>${rows
                 .map(
-                  (r) =>
-                    `<tr><td>${escapeHtml(r.student_name)}<br/><small>${escapeHtml(r.student_email)}</small></td><td><strong>${r.score}/${r.total_marks}</strong></td><td>${escapeHtml(r.status)}</td><td>${escapeHtml(formatDate(r.submitted_at))}</td></tr>`
+                  (r, i) =>
+                    `<tr><td>#${i + 1}</td><td>${escapeHtml(r.student_name)}<br/><small>${escapeHtml(r.student_email)}</small></td><td><strong>${r.score}/${r.total_marks}</strong></td><td>${escapeHtml(r.status)}</td><td>${escapeHtml(formatDate(r.submitted_at))}</td></tr>`
                 )
                 .join("")}</tbody></table></div>`
             : `<p style="color:var(--muted);">No student attempts submitted yet.</p>`;
@@ -589,24 +600,240 @@ async function loadPayments() {
 }
 
 async function loadEnquiries() {
-  const data = await apiFetch("/api/admin/enquiries");
+  const statusFilter = document.getElementById("enq-status-filter")?.value || "";
+  const url = statusFilter
+    ? `/api/admin/enquiries?status_filter=${encodeURIComponent(statusFilter)}`
+    : "/api/admin/enquiries";
+  const data = await apiFetch(url);
   const tbody = document.getElementById("enquiries-tbody");
   const rows = data.enquiries || [];
+  const statuses = ["new", "contacted", "demo_booked", "enrolled", "closed"];
   tbody.innerHTML = rows.length
     ? rows
         .map(
           (e) => `
         <tr>
-          <td><strong>${escapeHtml(e.name)}</strong></td>
-          <td>${escapeHtml(e.phone)}</td>
+          <td>
+            <strong>${escapeHtml(e.name)}</strong><br/>
+            <small>${escapeHtml(e.phone)}</small><br/>
+            <small style="color:var(--muted);">${escapeHtml(formatDate(e.created_at))}</small>
+          </td>
           <td>${escapeHtml(e.target_program)}<br/><span class="badge badge-slate">${escapeHtml(e.mode)}</span></td>
-          <td>${escapeHtml(e.message || "-")}</td>
-          <td style="font-size:0.8rem;color:var(--muted);">${escapeHtml(formatDate(e.created_at))}</td>
+          <td style="max-width:220px;">${escapeHtml(e.message || "-")}</td>
+          <td>
+            <div style="display:grid;gap:0.35rem;min-width:170px;">
+              <select class="enq-status-sel" data-id="${e.id}" style="padding:0.35rem 0.5rem;border:1px solid var(--border);border-radius:6px;font-size:0.82rem;">
+                ${statuses.map((st) => `<option value="${st}" ${(e.status || "new") === st ? "selected" : ""}>${st.replace("_", " ")}</option>`).join("")}
+              </select>
+              <input class="enq-note-inp" data-id="${e.id}" value="${escapeHtml(e.admin_note || "")}" placeholder="Follow-up note..." style="padding:0.35rem 0.5rem;border:1px solid var(--border);border-radius:6px;font-size:0.82rem;" />
+            </div>
+          </td>
+          <td>
+            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm save-enq-btn" data-id="${e.id}">Save</button>
+              <button type="button" class="btn btn-danger btn-sm del-enq-btn" data-id="${e.id}">Delete</button>
+            </div>
+          </td>
         </tr>
       `
         )
         .join("")
-    : `<tr><td colspan="5" style="color:var(--muted);">No demo enquiries yet.</td></tr>`;
+    : `<tr><td colspan="5" style="color:var(--muted);">No demo enquiries found.</td></tr>`;
+
+  tbody.querySelectorAll(".save-enq-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-id");
+      const statusVal = tbody.querySelector(`.enq-status-sel[data-id="${id}"]`).value;
+      const noteVal = tbody.querySelector(`.enq-note-inp[data-id="${id}"]`).value.trim();
+      try {
+        await apiFetch(`/api/admin/enquiries/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: statusVal, admin_note: noteVal }),
+        });
+        showToast("Enquiry updated.", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+  tbody.querySelectorAll(".del-enq-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await apiFetch(`/api/admin/enquiries/${btn.getAttribute("data-id")}`, { method: "DELETE" });
+        showToast("Enquiry deleted.", "success");
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+}
+
+async function loadAdminDoubts() {
+  const url = currentDoubtFilter
+    ? `/api/admin/doubts?status_filter=${encodeURIComponent(currentDoubtFilter)}`
+    : "/api/admin/doubts";
+  const data = await apiFetch(url);
+  const list = data.doubts || [];
+  const el = document.getElementById("admin-doubts-list");
+  if (!el) return;
+  el.innerHTML = list.length
+    ? list
+        .map(
+          (d) => `
+        <article class="doubt-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
+            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+              <span class="badge ${d.status === "resolved" ? "badge-green" : "badge-amber"}">${escapeHtml(d.status)}</span>
+              <span class="badge badge-indigo">${escapeHtml(d.subject)}</span>
+              <span class="badge badge-slate">${escapeHtml(d.group_name || "General")}</span>
+            </div>
+            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-sm adm-dbt-status" data-id="${d.id}" data-next="${d.status === "resolved" ? "open" : "resolved"}">
+                ${d.status === "resolved" ? "Reopen" : "Mark Resolved"}
+              </button>
+              <button type="button" class="btn btn-danger btn-sm adm-dbt-del" data-id="${d.id}">Delete</button>
+            </div>
+          </div>
+          <strong>${escapeHtml(d.title)}</strong>
+          <p style="font-size:0.88rem;color:var(--muted);white-space:pre-line;">${escapeHtml(d.body)}</p>
+          ${d.has_image ? `<img class="doubt-img" src="/api/admin/doubts/${d.id}/image" alt="Student doubt photo" />` : ""}
+          <small style="color:var(--muted);font-size:0.78rem;">From <strong>${escapeHtml(d.student_name)}</strong> (${escapeHtml(d.student_email)}) &bull; ${escapeHtml(formatDate(d.created_at))}</small>
+          ${
+            d.replies.length
+              ? `<div style="display:grid;gap:0.45rem;">
+                  ${d.replies
+                    .map(
+                      (r) => `<div class="doubt-reply ${r.author_role === "admin" ? "admin-reply" : ""}">
+                        <strong>${escapeHtml(r.author_name)} ${r.author_role === "admin" ? `<span class="badge badge-indigo">Faculty</span>` : ""}</strong>
+                        <p style="white-space:pre-line;">${escapeHtml(r.body)}</p>
+                        ${r.has_image ? `<img class="doubt-img" src="/api/admin/doubt-replies/${r.id}/image" alt="Reply photo" />` : ""}
+                        <small style="color:var(--muted);font-size:0.74rem;">${escapeHtml(formatDate(r.created_at))}</small>
+                      </div>`
+                    )
+                    .join("")}
+                </div>`
+              : ""
+          }
+          <form class="adm-reply-form" data-id="${d.id}" style="display:grid;gap:0.5rem;border-top:1px solid var(--border);padding-top:0.65rem;">
+            <textarea name="body" rows="2" required minlength="2" maxlength="3000" placeholder="Write faculty solution / explanation..." style="width:100%;padding:0.5rem 0.65rem;border:1px solid var(--border);border-radius:8px;font-size:0.88rem;"></textarea>
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <div style="display:flex;gap:0.6rem;align-items:center;flex-wrap:wrap;">
+                <input name="image" type="file" accept=".png,.jpg,.jpeg,.webp" style="font-size:0.78rem;max-width:210px;" />
+                <label class="check-pill" style="padding:0.28rem 0.55rem;font-size:0.78rem;"><input name="mark_resolved" type="checkbox" checked /> Mark Resolved</label>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">Send Reply</button>
+            </div>
+          </form>
+        </article>
+      `
+        )
+        .join("")
+    : `<div class="card"><p style="color:var(--muted);">No student doubts in this view.</p></div>`;
+
+  el.querySelectorAll(".adm-dbt-status").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        await apiFetch(`/api/admin/doubts/${b.getAttribute("data-id")}/status`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: b.getAttribute("data-next") }),
+        });
+        showToast("Doubt status updated.", "success");
+        await loadAdminDoubts();
+        await loadOverview();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+  el.querySelectorAll(".adm-dbt-del").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        await apiFetch(`/api/admin/doubts/${b.getAttribute("data-id")}`, { method: "DELETE" });
+        showToast("Doubt deleted.", "success");
+        await loadAdminDoubts();
+        await loadOverview();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+  el.querySelectorAll(".adm-reply-form").forEach((form) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData();
+      fd.append("body", form.body.value.trim());
+      fd.append("mark_resolved", form.mark_resolved.checked ? "true" : "false");
+      if (form.image.files.length) fd.append("image", form.image.files[0]);
+      try {
+        await apiFetch(`/api/admin/doubts/${form.getAttribute("data-id")}/reply`, { method: "POST", body: fd });
+        showToast("Faculty reply sent!", "success");
+        await loadAdminDoubts();
+        await loadOverview();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+}
+
+async function loadAdminPrivacyRequests() {
+  const data = await apiFetch("/api/admin/privacy-requests");
+  const tbody = document.getElementById("admin-privacy-tbody");
+  if (!tbody) return;
+  const rows = data.requests || [];
+  const statuses = ["pending", "in_review", "completed", "rejected"];
+  tbody.innerHTML = rows.length
+    ? rows
+        .map(
+          (r) => `
+        <tr>
+          <td>
+            <strong>${escapeHtml(r.student_name)}</strong><br/>
+            <small>${escapeHtml(r.student_email)}</small><br/>
+            <small>${escapeHtml(r.student_phone)}</small>
+          </td>
+          <td>
+            <span class="badge ${r.request_type === "deletion" ? "badge-red" : "badge-indigo"}" style="text-transform:capitalize;">${escapeHtml(r.request_type)}</span>
+            <p style="font-size:0.84rem;color:var(--muted);margin-top:0.3rem;">${escapeHtml(r.details || "-")}</p>
+            <small style="color:var(--muted);font-size:0.74rem;">${escapeHtml(formatDate(r.created_at))}</small>
+          </td>
+          <td>
+            <div style="display:grid;gap:0.35rem;min-width:170px;">
+              <select class="priv-status-sel" data-id="${r.id}" style="padding:0.35rem 0.5rem;border:1px solid var(--border);border-radius:6px;font-size:0.82rem;">
+                ${statuses.map((st) => `<option value="${st}" ${r.status === st ? "selected" : ""}>${st.replace("_", " ")}</option>`).join("")}
+              </select>
+              <input class="priv-note-inp" data-id="${r.id}" value="${escapeHtml(r.admin_note || "")}" placeholder="Officer remark..." style="padding:0.35rem 0.5rem;border:1px solid var(--border);border-radius:6px;font-size:0.82rem;" />
+            </div>
+          </td>
+          <td><button type="button" class="btn btn-primary btn-sm save-priv-btn" data-id="${r.id}">Update</button></td>
+        </tr>
+      `
+        )
+        .join("")
+    : `<tr><td colspan="4" style="color:var(--muted);">No DPDP privacy requests yet.</td></tr>`;
+
+  tbody.querySelectorAll(".save-priv-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-id");
+      const statusVal = tbody.querySelector(`.priv-status-sel[data-id="${id}"]`).value;
+      const noteVal = tbody.querySelector(`.priv-note-inp[data-id="${id}"]`).value.trim();
+      try {
+        await apiFetch(`/api/admin/privacy-requests/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: statusVal, admin_note: noteVal }),
+        });
+        showToast("Privacy request updated.", "success");
+        await loadAdminPrivacyRequests();
+        await loadOverview();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
 }
 
 async function loadSiteContent() {
@@ -771,7 +998,9 @@ async function refreshAll() {
     loadMaterials(),
     loadAssessments(),
     loadPayments(),
+    loadAdminDoubts(),
     loadEnquiries(),
+    loadAdminPrivacyRequests(),
   ]);
 }
 
@@ -797,6 +1026,17 @@ async function init() {
       loadPayments();
     });
   });
+
+  document.querySelectorAll(".doubt-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".doubt-filter-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      currentDoubtFilter = btn.getAttribute("data-status") || "";
+      loadAdminDoubts();
+    });
+  });
+
+  document.getElementById("enq-status-filter")?.addEventListener("change", loadEnquiries);
 
   // Login
   const adminLoginFormEl = document.getElementById("admin-login-form");
@@ -1129,6 +1369,7 @@ async function init() {
           priority: document.getElementById("not-priority").value,
           target_all,
           group_ids: target_all ? [] : getSelectedGroupIds("not-groups-picker"),
+          notify_email: document.getElementById("not-notify-email")?.checked || false,
         }),
       });
       e.target.reset();
@@ -1152,6 +1393,7 @@ async function init() {
     fd.append("external_url", document.getElementById("mat-url").value.trim());
     fd.append("target_all", targetAll ? "true" : "false");
     fd.append("group_ids", JSON.stringify(targetAll ? [] : getSelectedGroupIds("mat-groups-picker")));
+    fd.append("notify_email", document.getElementById("mat-notify-email")?.checked ? "true" : "false");
     const fileInput = document.getElementById("mat-file");
     if (fileInput.files.length) fd.append("file", fileInput.files[0]);
 
@@ -1181,6 +1423,7 @@ async function init() {
     fd.append("is_published", document.getElementById("qz-published").checked ? "true" : "false");
     fd.append("target_all", targetAll ? "true" : "false");
     fd.append("group_ids", JSON.stringify(targetAll ? [] : getSelectedGroupIds("qz-groups-picker")));
+    fd.append("notify_email", document.getElementById("qz-notify-email")?.checked ? "true" : "false");
 
     try {
       const res = await apiFetch("/api/admin/assessments", { method: "POST", body: fd });
@@ -1210,6 +1453,7 @@ async function init() {
     fd.append("is_published", document.getElementById("mk-published").checked ? "true" : "false");
     fd.append("target_all", targetAll ? "true" : "false");
     fd.append("group_ids", JSON.stringify(targetAll ? [] : getSelectedGroupIds("mk-groups-picker")));
+    fd.append("notify_email", document.getElementById("mk-notify-email")?.checked ? "true" : "false");
     const qrFile = document.getElementById("mk-qr");
     if (qrFile.files.length) fd.append("qr_image", qrFile.files[0]);
 

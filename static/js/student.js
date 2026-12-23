@@ -8,6 +8,9 @@ let timerInterval = null;
 let remainingSeconds = 0;
 let selectedAnswers = {};
 let autoSaveCounter = 0;
+let currentRevFilter = "wrong";
+let latestRevisionItems = [];
+let analyticsLoaded = false;
 
 function showAuth(show) {
   document.getElementById("auth-screen").classList.toggle("hidden", !show);
@@ -22,6 +25,10 @@ function switchTab(tabName) {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.classList.toggle("hidden", panel.id !== `tab-${tabName}`);
   });
+  if (tabName === "analytics" && dashboardData) loadAnalytics();
+  if (tabName === "revision" && dashboardData) loadRevisionBank();
+  if (tabName === "doubts" && dashboardData) loadStudentDoubts();
+  if (tabName === "privacy" && dashboardData) loadPrivacyRequests();
 }
 
 function stopTimer() {
@@ -296,29 +303,43 @@ function openRunner(payload) {
     paletteBox.classList.add("hidden");
     scorecardBox.classList.remove("hidden");
     const att = payload.attempt;
+    const printStamp = document.getElementById("print-date-stamp");
+    if (printStamp) {
+      printStamp.textContent = `${payload.student_name || dashboardData?.student?.name || "Student"} • ${formatDate(att.submitted_at || new Date().toISOString())}`;
+    }
+    const pctVal = att.total_marks > 0 ? Math.round((att.score / att.total_marks) * 1000) / 10 : 0;
+    const durMin = payload.duration_seconds ? `${Math.floor(payload.duration_seconds / 60)}m ${payload.duration_seconds % 60}s` : "";
+    const bmSet = new Set(payload.bookmarked_qids || []);
     scorecardBox.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
         <div>
           <span class="badge badge-green">Result Summary</span>
-          <h2 style="margin-top:0.35rem;">Score: ${att.score} / ${att.total_marks}</h2>
+          <h2 style="margin-top:0.35rem;">Score: ${att.score} / ${att.total_marks} (${pctVal}%)</h2>
           <p style="color:var(--muted);font-size:0.9rem;">
             Correct: <strong>${att.correct_count}</strong> &bull;
             Wrong: <strong>${att.wrong_count}</strong> &bull;
-            Unanswered: <strong>${att.unanswered_count}</strong> &bull;
-            Status: <strong>${escapeHtml(att.status)}</strong>
+            Unanswered: <strong>${att.unanswered_count}</strong>
+            ${payload.rank ? ` &bull; Rank: <strong>#${payload.rank} / ${payload.total_participants}</strong>` : ""}
+            ${payload.percentile !== null && payload.percentile !== undefined ? ` &bull; Percentile: <strong>${payload.percentile}%</strong>` : ""}
+            ${durMin ? ` &bull; Time: <strong>${escapeHtml(durMin)}</strong>` : ""}
           </p>
         </div>
-        ${
-          payload.assessment.type === "mock_test"
-            ? `<button id="retake-from-result" class="btn btn-success btn-sm">Retake Mock Test</button>`
-            : ""
-        }
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          <button id="print-scorecard-btn" type="button" class="btn btn-outline btn-sm">Print Scorecard</button>
+          ${
+            payload.assessment.type === "mock_test"
+              ? `<button id="retake-from-result" class="btn btn-success btn-sm">Retake Mock Test</button>`
+              : ""
+          }
+        </div>
       </div>
     `;
     document.getElementById("retake-from-result")?.addEventListener("click", () => startAssessment(payload.assessment.id));
+    document.getElementById("print-scorecard-btn")?.addEventListener("click", () => window.print());
 
     qContainer.innerHTML = payload.questions
       .map((q, idx) => {
+        const isBm = bmSet.has(q.id);
         const opts = ["A", "B", "C", "D"]
           .map((letter) => {
             const text = q[`option_${letter.toLowerCase()}`];
@@ -343,11 +364,16 @@ function openRunner(payload) {
 
         return `
           <div class="card">
-            <div style="display:flex;justify-content:space-between;gap:0.5rem;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;flex-wrap:wrap;">
               <strong>Q${idx + 1}. ${escapeHtml(q.question_text)}</strong>
-              <span class="badge ${q.is_correct ? "badge-green" : q.selected_option ? "badge-red" : "badge-slate"}">
-                ${q.is_correct ? `+${q.marks}` : q.selected_option ? "Wrong" : "Skipped"}
-              </span>
+              <div style="display:flex;gap:0.4rem;align-items:center;">
+                <button type="button" class="btn ${isBm ? "btn-amber" : "btn-outline"} btn-sm bm-toggle-btn" data-qid="${q.id}" data-bm="${isBm ? "1" : "0"}" style="padding:0.2rem 0.55rem;font-size:0.76rem;">
+                  ${isBm ? "Bookmarked" : "Bookmark"}
+                </button>
+                <span class="badge ${q.is_correct ? "badge-green" : q.selected_option ? "badge-red" : "badge-slate"}">
+                  ${q.is_correct ? `+${q.marks}` : q.selected_option ? "Wrong" : "Skipped"}
+                </span>
+              </div>
             </div>
             <div style="display:grid;gap:0.45rem;">${opts}</div>
             ${q.explanation ? `<p style="font-size:0.85rem;color:var(--indigo);background:var(--indigo-soft);padding:0.6rem;border-radius:8px;"><strong>Explanation:</strong> ${escapeHtml(q.explanation)}</p>` : ""}
@@ -355,6 +381,27 @@ function openRunner(payload) {
         `;
       })
       .join("");
+
+    qContainer.querySelectorAll(".bm-toggle-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const qid = Number(btn.getAttribute("data-qid"));
+        const nextBm = btn.getAttribute("data-bm") !== "1";
+        try {
+          await apiFetch(`/api/student/questions/${qid}/revision`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ bookmarked: nextBm }),
+          });
+          btn.setAttribute("data-bm", nextBm ? "1" : "0");
+          btn.textContent = nextBm ? "Bookmarked" : "Bookmark";
+          btn.classList.toggle("btn-amber", nextBm);
+          btn.classList.toggle("btn-outline", !nextBm);
+          showToast(nextBm ? "Saved to Revision Bank!" : "Bookmark removed.", "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
     return;
   }
 
@@ -465,8 +512,421 @@ async function loadDashboard(switchView = true) {
   renderMaterials(dashboardData.materials || []);
   renderQuizzes(dashboardData.quizzes || []);
   renderMockTests(dashboardData.mock_tests || []);
+
+  const cntRev = document.getElementById("cnt-revision");
+  if (cntRev) cntRev.textContent = dashboardData.revision_count || 0;
+  const cntDbt = document.getElementById("cnt-doubts");
+  if (cntDbt) cntDbt.textContent = dashboardData.open_doubts_count || 0;
+  const prefLb = document.getElementById("pref-show-leaderboard");
+  if (prefLb) prefLb.checked = Boolean(s.show_on_leaderboard !== false);
+
+  const dbtGroupSel = document.getElementById("dbt-group");
+  if (dbtGroupSel) {
+    dbtGroupSel.innerHTML = `<option value="">General (All)</option>` +
+      s.groups.map((g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join("");
+  }
+
   if (switchView) {
     switchTab(currentTab);
+  }
+}
+
+function renderTrendSvg(trend) {
+  const wrap = document.getElementById("stu-trend-chart");
+  if (!wrap) return;
+  if (!trend || !trend.length) {
+    wrap.innerHTML = `<p style="color:var(--muted);font-size:0.9rem;">Submit at least one quiz or mock test to see your score trend chart.</p>`;
+    return;
+  }
+  const w = 640;
+  const h = 210;
+  const padL = 42;
+  const padR = 20;
+  const padT = 18;
+  const padB = 34;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const pts = trend.map((item, i) => {
+    const x = trend.length === 1 ? padL + plotW / 2 : padL + (i / (trend.length - 1)) * plotW;
+    const clamped = Math.max(0, Math.min(100, Number(item.percentage) || 0));
+    const y = padT + (1 - clamped / 100) * plotH;
+    return { x, y, pct: clamped, title: item.title };
+  });
+  const polyline = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const grid = [0, 25, 50, 75, 100]
+    .map((val) => {
+      const y = padT + (1 - val / 100) * plotH;
+      return `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>
+              <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="11" fill="#64748b">${val}%</text>`;
+    })
+    .join("");
+  const dots = pts
+    .map(
+      (p, i) => `
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="#1e3a8a" stroke="#fff" stroke-width="2">
+        <title>${escapeHtml(p.title)}: ${p.pct}%</title>
+      </circle>
+      <text x="${p.x.toFixed(1)}" y="${(p.y - 10).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#1e3a8a">${p.pct}%</text>
+      <text x="${p.x.toFixed(1)}" y="${h - 10}" text-anchor="middle" font-size="10" fill="#64748b">#${i + 1}</text>
+    `
+    )
+    .join("");
+  wrap.innerHTML = `<svg class="trend-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Score trend chart">
+    ${grid}
+    ${pts.length > 1 ? `<polyline fill="none" stroke="#1e3a8a" stroke-width="2.5" stroke-linejoin="round" points="${polyline}"/>` : ""}
+    ${dots}
+  </svg>`;
+}
+
+async function loadLeaderboard(assessmentId) {
+  const tbody = document.getElementById("lb-tbody");
+  const summary = document.getElementById("lb-my-summary");
+  if (!assessmentId) {
+    tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);">No assessments available yet.</td></tr>`;
+    summary.textContent = "";
+    return;
+  }
+  try {
+    const data = await apiFetch(`/api/student/assessments/${assessmentId}/leaderboard`);
+    summary.textContent = data.my_rank
+      ? `Your best rank: #${data.my_rank} of ${data.total_participants} • Percentile: ${data.my_percentile}%`
+      : `Total participants: ${data.total_participants}. Attempt this test to appear on the leaderboard.`;
+    tbody.innerHTML = data.entries.length
+      ? data.entries
+          .map(
+            (e) => `
+          <tr class="${e.is_me ? "lb-row-me" : ""}">
+            <td><strong>#${e.rank}</strong></td>
+            <td>${escapeHtml(e.display_name)} ${e.is_me ? `<span class="badge badge-indigo">You</span>` : ""}</td>
+            <td><strong>${e.score}/${e.total_marks}</strong> (${e.percentage}%)</td>
+            <td>${e.percentile}%</td>
+          </tr>
+        `
+          )
+          .join("")
+      : `<tr><td colspan="4" style="color:var(--muted);">No completed attempts yet.</td></tr>`;
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function loadAnalytics() {
+  try {
+    const data = await apiFetch("/api/student/analytics");
+    analyticsLoaded = true;
+    const sm = data.summary;
+    document.getElementById("stu-kpi-grid").innerHTML = `
+      <div class="kpi-card"><small>Tests Taken</small><strong>${sm.tests_taken}</strong></div>
+      <div class="kpi-card"><small>Average Score</small><strong>${sm.avg_percentage}%</strong></div>
+      <div class="kpi-card"><small>Best Score</small><strong style="color:var(--emerald);">${sm.best_percentage}%</strong></div>
+      <div class="kpi-card"><small>Accuracy</small><strong style="color:var(--indigo);">${sm.accuracy_pct}%</strong></div>
+      <div class="kpi-card"><small>Correct / Wrong</small><strong>${sm.total_correct} / ${sm.total_wrong}</strong></div>
+      <div class="kpi-card"><small>Avg Time / Test</small><strong>${sm.avg_time_minutes}m</strong></div>
+    `;
+    renderTrendSvg(data.trend || []);
+
+    const sel = document.getElementById("lb-assessment-select");
+    const list = data.assessments || [];
+    const prev = sel.value;
+    sel.innerHTML = list.length
+      ? list.map((a) => `<option value="${a.id}">${escapeHtml(a.title)} (${a.participants})</option>`).join("")
+      : `<option value="">No published tests</option>`;
+    const chosen = list.some((a) => String(a.id) === prev) ? prev : list[0]?.id ? String(list[0].id) : "";
+    if (chosen) {
+      sel.value = chosen;
+      await loadLeaderboard(chosen);
+    } else {
+      await loadLeaderboard("");
+    }
+
+    const histBody = document.getElementById("stu-history-tbody");
+    const hist = [...(data.trend || [])].reverse();
+    histBody.innerHTML = hist.length
+      ? hist
+          .map(
+            (h) => `
+          <tr>
+            <td><strong>${escapeHtml(h.title)}</strong><br/><small style="color:var(--muted);">${escapeHtml(formatDate(h.submitted_at))}</small></td>
+            <td><strong>${h.score}/${h.total_marks}</strong> (${h.percentage}%)</td>
+            <td>${h.rank ? `#${h.rank}/${h.total_participants}` : "-"}</td>
+            <td><button type="button" class="btn btn-outline btn-sm hist-open-btn" data-id="${h.attempt_id}">Scorecard</button></td>
+          </tr>
+        `
+          )
+          .join("")
+      : `<tr><td colspan="4" style="color:var(--muted);">No test history yet.</td></tr>`;
+    histBody.querySelectorAll(".hist-open-btn").forEach((b) => {
+      b.addEventListener("click", () => loadAttempt(Number(b.getAttribute("data-id"))));
+    });
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function loadRevisionBank() {
+  try {
+    const data = await apiFetch(`/api/student/revision-bank?filter=${encodeURIComponent(currentRevFilter)}`);
+    const c = data.counts || {};
+    document.getElementById("rev-cnt-wrong").textContent = c.wrong || 0;
+    document.getElementById("rev-cnt-bm").textContent = c.bookmarked || 0;
+    document.getElementById("rev-cnt-mastered").textContent = c.mastered || 0;
+    document.getElementById("rev-cnt-all").textContent = c.all || 0;
+    document.getElementById("cnt-revision").textContent = c.wrong || 0;
+    latestRevisionItems = data.items || [];
+
+    const el = document.getElementById("revision-list");
+    if (!latestRevisionItems.length) {
+      el.innerHTML = `<div class="card"><p style="color:var(--muted);">Nothing here yet! Wrong answers from quizzes and bookmarked questions appear here automatically.</p></div>`;
+      return;
+    }
+    el.innerHTML = latestRevisionItems
+      .map(
+        (item) => `
+        <article class="card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;flex-wrap:wrap;">
+            <div>
+              <span class="badge badge-indigo">${escapeHtml(item.assessment_title)}</span>
+              ${item.wrong_count > 0 ? `<span class="badge badge-red">Missed ${item.wrong_count}x</span>` : ""}
+              ${item.mastered ? `<span class="badge badge-green">Mastered</span>` : ""}
+            </div>
+            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+              <button type="button" class="btn ${item.bookmarked ? "btn-amber" : "btn-outline"} btn-sm rev-bm-btn" data-qid="${item.question_id}" data-val="${item.bookmarked ? "1" : "0"}">${item.bookmarked ? "Bookmarked" : "Bookmark"}</button>
+              <button type="button" class="btn ${item.mastered ? "btn-outline" : "btn-success"} btn-sm rev-master-btn" data-qid="${item.question_id}" data-val="${item.mastered ? "1" : "0"}">${item.mastered ? "Unmark Mastered" : "Mark Mastered"}</button>
+            </div>
+          </div>
+          <strong>${escapeHtml(item.question_text)}</strong>
+          <div style="display:grid;gap:0.35rem;font-size:0.88rem;">
+            ${["A", "B", "C", "D"]
+              .map((l) => {
+                const isC = item.correct_option === l;
+                const isW = item.last_selected === l && !isC;
+                return `<div style="padding:0.45rem 0.7rem;border-radius:8px;border:1px solid ${isC ? "var(--emerald)" : isW ? "var(--rose)" : "var(--border)"};background:${isC ? "var(--emerald-soft)" : isW ? "var(--rose-soft)" : "#fff"};">
+                  <strong>${l}.</strong> ${escapeHtml(item[`option_${l.toLowerCase()}`])}
+                  ${isC ? " <strong>(Correct)</strong>" : isW ? " <strong>(Last Wrong Choice)</strong>" : ""}
+                </div>`;
+              })
+              .join("")}
+          </div>
+          ${item.explanation ? `<p style="font-size:0.85rem;color:var(--indigo);background:var(--indigo-soft);padding:0.6rem;border-radius:8px;"><strong>Explanation:</strong> ${escapeHtml(item.explanation)}</p>` : ""}
+        </article>
+      `
+      )
+      .join("");
+
+    el.querySelectorAll(".rev-bm-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const next = b.getAttribute("data-val") !== "1";
+        try {
+          await apiFetch(`/api/student/questions/${b.getAttribute("data-qid")}/revision`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ bookmarked: next }),
+          });
+          await loadRevisionBank();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+    el.querySelectorAll(".rev-master-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const next = b.getAttribute("data-val") !== "1";
+        try {
+          await apiFetch(`/api/student/questions/${b.getAttribute("data-qid")}/revision`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mastered: next }),
+          });
+          showToast(next ? "Marked as mastered!" : "Moved back to revision.", "success");
+          await loadRevisionBank();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+function startQuickRePractice() {
+  const box = document.getElementById("rev-practice-box");
+  if (!latestRevisionItems.length) {
+    showToast("No questions in this revision list to practice yet.", "error");
+    return;
+  }
+  const pool = latestRevisionItems.slice(0, 10);
+  let idx = 0;
+  let right = 0;
+
+  const renderStep = () => {
+    if (idx >= pool.length) {
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
+          <div>
+            <span class="badge badge-green">Re-Practice Complete!</span>
+            <h3 style="margin-top:0.35rem;">You got ${right} / ${pool.length} right!</h3>
+          </div>
+          <button id="rev-close-practice" type="button" class="btn btn-outline btn-sm">Close</button>
+        </div>
+      `;
+      document.getElementById("rev-close-practice")?.addEventListener("click", () => box.classList.add("hidden"));
+      return;
+    }
+    const q = pool[idx];
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+        <span class="badge badge-amber">Quick Re-Practice: Q${idx + 1} / ${pool.length}</span>
+        <button id="rev-close-practice" type="button" class="btn btn-outline btn-sm">Exit</button>
+      </div>
+      <strong>${escapeHtml(q.question_text)}</strong>
+      <div style="display:grid;gap:0.45rem;">
+        ${["A", "B", "C", "D"]
+          .map(
+            (l) => `<button type="button" class="btn btn-outline rev-choice-btn" data-opt="${l}" style="justify-content:flex-start;text-align:left;">
+              <strong>${l}.</strong> ${escapeHtml(q[`option_${l.toLowerCase()}`])}
+            </button>`
+          )
+          .join("")}
+      </div>
+      <div id="rev-prac-feedback" class="hidden" style="font-size:0.88rem;"></div>
+    `;
+    document.getElementById("rev-close-practice")?.addEventListener("click", () => box.classList.add("hidden"));
+    box.querySelectorAll(".rev-choice-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const picked = btn.getAttribute("data-opt");
+        const ok = picked === q.correct_option;
+        if (ok) right += 1;
+        box.querySelectorAll(".rev-choice-btn").forEach((x) => (x.disabled = true));
+        const fb = document.getElementById("rev-prac-feedback");
+        fb.classList.remove("hidden");
+        fb.innerHTML = `
+          <p style="color:${ok ? "var(--emerald)" : "var(--rose)"};font-weight:700;">
+            ${ok ? "Correct!" : `Wrong — correct answer is ${q.correct_option}.`}
+          </p>
+          ${q.explanation ? `<p style="color:var(--muted);margin-top:0.25rem;">${escapeHtml(q.explanation)}</p>` : ""}
+          <button id="rev-next-q" type="button" class="btn btn-primary btn-sm" style="margin-top:0.6rem;">${idx + 1 < pool.length ? "Next Question →" : "See Final Score"}</button>
+        `;
+        document.getElementById("rev-next-q")?.addEventListener("click", () => {
+          idx += 1;
+          renderStep();
+        });
+      });
+    });
+  };
+
+  box.classList.remove("hidden");
+  renderStep();
+  box.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function loadStudentDoubts() {
+  const statusFilter = document.getElementById("dbt-filter")?.value || "";
+  const q = document.getElementById("dbt-search")?.value.trim() || "";
+  const params = new URLSearchParams();
+  if (statusFilter) params.set("status_filter", statusFilter);
+  if (q) params.set("q", q);
+  try {
+    const data = await apiFetch(`/api/student/doubts?${params.toString()}`);
+    const list = data.doubts || [];
+    const meId = dashboardData?.student?.id;
+    const el = document.getElementById("student-doubts-list");
+    el.innerHTML = list.length
+      ? list
+          .map(
+            (d) => `
+          <article class="doubt-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
+              <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                <span class="badge ${d.status === "resolved" ? "badge-green" : "badge-amber"}">${escapeHtml(d.status)}</span>
+                <span class="badge badge-indigo">${escapeHtml(d.subject)}</span>
+                <span class="badge badge-slate">${escapeHtml(d.group_name || "General")}</span>
+              </div>
+              ${d.student_id === meId && d.status === "open" ? `<button type="button" class="btn btn-success btn-sm stu-resolve-dbt" data-id="${d.id}" style="padding:0.2rem 0.55rem;font-size:0.76rem;">Mark Resolved</button>` : ""}
+            </div>
+            <strong>${escapeHtml(d.title)}</strong>
+            <p style="font-size:0.88rem;color:var(--muted);white-space:pre-line;">${escapeHtml(d.body)}</p>
+            ${d.has_image ? `<img class="doubt-img" src="/api/student/doubts/${d.id}/image" alt="Doubt attachment" />` : ""}
+            <small style="color:var(--muted);font-size:0.76rem;">Asked by ${escapeHtml(d.student_name)} &bull; ${escapeHtml(formatDate(d.created_at))}</small>
+            ${
+              d.replies.length
+                ? `<div style="display:grid;gap:0.45rem;margin-top:0.25rem;">
+                    ${d.replies
+                      .map(
+                        (r) => `<div class="doubt-reply ${r.author_role === "admin" ? "admin-reply" : ""}">
+                          <strong>${escapeHtml(r.author_name)} ${r.author_role === "admin" ? `<span class="badge badge-indigo">Faculty</span>` : ""}</strong>
+                          <p style="white-space:pre-line;">${escapeHtml(r.body)}</p>
+                          ${r.has_image ? `<img class="doubt-img" src="/api/student/doubt-replies/${r.id}/image" alt="Reply attachment" />` : ""}
+                          <small style="color:var(--muted);font-size:0.74rem;">${escapeHtml(formatDate(r.created_at))}</small>
+                        </div>`
+                      )
+                      .join("")}
+                  </div>`
+                : ""
+            }
+            <form class="stu-reply-form" data-id="${d.id}" style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.25rem;">
+              <input name="body" required minlength="2" maxlength="2500" placeholder="Add a reply..." style="flex:1;min-width:160px;padding:0.45rem 0.65rem;border:1px solid var(--border);border-radius:8px;font-size:0.86rem;" />
+              <button type="submit" class="btn btn-outline btn-sm">Reply</button>
+            </form>
+          </article>
+        `
+          )
+          .join("")
+      : `<p style="color:var(--muted);font-size:0.9rem;">No doubts posted yet. Ask your first question!</p>`;
+
+    el.querySelectorAll(".stu-resolve-dbt").forEach((b) => {
+      b.addEventListener("click", async () => {
+        try {
+          await apiFetch(`/api/student/doubts/${b.getAttribute("data-id")}/resolve`, { method: "PATCH" });
+          showToast("Doubt marked as resolved.", "success");
+          await loadStudentDoubts();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+    el.querySelectorAll(".stu-reply-form").forEach((form) => {
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData();
+        fd.append("body", form.body.value.trim());
+        try {
+          await apiFetch(`/api/student/doubts/${form.getAttribute("data-id")}/reply`, { method: "POST", body: fd });
+          showToast("Reply posted!", "success");
+          await loadStudentDoubts();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function loadPrivacyRequests() {
+  try {
+    const data = await apiFetch("/api/student/privacy/requests");
+    const list = data.requests || [];
+    const el = document.getElementById("privacy-req-list");
+    el.innerHTML = list.length
+      ? list
+          .map((r) => {
+            const cls = r.status === "completed" ? "badge-green" : r.status === "rejected" ? "badge-red" : "badge-amber";
+            return `<div style="border:1px solid var(--border);border-radius:8px;padding:0.65rem 0.8rem;font-size:0.84rem;display:grid;gap:0.25rem;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
+                <strong style="text-transform:capitalize;">${escapeHtml(r.request_type)}</strong>
+                <span class="badge ${cls}">${escapeHtml(r.status)}</span>
+              </div>
+              ${r.details ? `<p style="color:var(--muted);">${escapeHtml(r.details)}</p>` : ""}
+              ${r.admin_note ? `<p style="color:var(--indigo);"><strong>Officer note:</strong> ${escapeHtml(r.admin_note)}</p>` : ""}
+              <small style="color:var(--muted);font-size:0.74rem;">${escapeHtml(formatDate(r.created_at))}</small>
+            </div>`;
+          })
+          .join("")
+      : `<p style="color:var(--muted);font-size:0.84rem;">No privacy requests submitted.</p>`;
+  } catch (err) {
+    showToast(err.message, "error");
   }
 }
 
@@ -544,6 +1004,79 @@ async function init() {
     loadDashboard(true);
   });
   document.getElementById("submit-exam-btn").addEventListener("click", submitActiveAttempt);
+
+  // Analytics Leaderboard selector
+  document.getElementById("lb-assessment-select")?.addEventListener("change", (e) => loadLeaderboard(e.target.value));
+
+  // Revision Bank filters & Quick Re-Practice
+  document.querySelectorAll(".rev-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".rev-filter-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      currentRevFilter = btn.getAttribute("data-filter") || "wrong";
+      loadRevisionBank();
+    });
+  });
+  document.getElementById("rev-practice-btn")?.addEventListener("click", startQuickRePractice);
+
+  // Doubt Desk form & filters
+  document.getElementById("doubt-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData();
+    fd.append("subject", document.getElementById("dbt-subject").value.trim());
+    fd.append("group_id", document.getElementById("dbt-group").value);
+    fd.append("title", document.getElementById("dbt-title").value.trim());
+    fd.append("body", document.getElementById("dbt-body").value.trim());
+    const imgInput = document.getElementById("dbt-image");
+    if (imgInput.files.length) fd.append("image", imgInput.files[0]);
+    try {
+      const res = await apiFetch("/api/student/doubts", { method: "POST", body: fd });
+      e.target.reset();
+      showToast(res.message, "success");
+      await loadStudentDoubts();
+      await loadDashboard(false);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+  document.getElementById("dbt-filter")?.addEventListener("change", loadStudentDoubts);
+  document.getElementById("dbt-search")?.addEventListener("input", () => {
+    clearTimeout(window.__dbtSearchTimer);
+    window.__dbtSearchTimer = setTimeout(loadStudentDoubts, 250);
+  });
+
+  // DPDP Privacy Controls
+  document.getElementById("pref-show-leaderboard")?.addEventListener("change", async (e) => {
+    try {
+      const res = await apiFetch("/api/student/privacy/preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ show_on_leaderboard: e.target.checked }),
+      });
+      showToast(res.message, "success");
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      showToast(err.message, "error");
+    }
+  });
+  document.getElementById("privacy-req-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await apiFetch("/api/student/privacy/requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          request_type: document.getElementById("priv-req-type").value,
+          details: document.getElementById("priv-req-details").value.trim(),
+        }),
+      });
+      e.target.reset();
+      showToast(res.message, "success");
+      await loadPrivacyRequests();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
 
   // Pay modal controls
   document.getElementById("pay-modal-close").addEventListener("click", () => {

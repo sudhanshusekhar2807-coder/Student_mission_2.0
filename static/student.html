@@ -150,6 +150,10 @@
         <button data-tab="materials">Study Material <span id="cnt-materials" class="badge badge-indigo">0</span></button>
         <button data-tab="quizzes">Timed Quizzes <span id="cnt-quizzes" class="badge badge-green">0</span></button>
         <button data-tab="mocks">Paid Mock Tests <span id="cnt-mocks" class="badge badge-amber">0</span></button>
+        <button data-tab="analytics">Performance</button>
+        <button data-tab="revision">Revise Mistakes <span id="cnt-revision" class="badge badge-red">0</span></button>
+        <button data-tab="doubts">Ask Doubts <span id="cnt-doubts" class="badge badge-indigo">0</span></button>
+        <button data-tab="privacy">Privacy &amp; Data</button>
       </nav>
 
       <div style="margin-top:auto;display:grid;gap:0.5rem;">
@@ -196,8 +200,190 @@
         <div id="mocks-list" class="grid-2"></div>
       </section>
 
+      <!-- Tab: Performance Analytics & Batch Leaderboard -->
+      <section id="tab-analytics" class="tab-panel hidden">
+        <h3 style="margin-bottom:1rem;">Performance Analytics &amp; Batch Leaderboard</h3>
+        <div id="stu-kpi-grid" class="kpi-grid" style="margin-bottom:1.25rem;"></div>
+
+        <div class="card" style="margin-bottom:1.25rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+            <h3>Score Trend (%)</h3>
+            <small style="color:var(--muted);">Chronological progress across submitted quizzes &amp; mock tests</small>
+          </div>
+          <div id="stu-trend-chart" class="trend-chart-wrap"></div>
+        </div>
+
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem;">
+              <h3>Batch Leaderboard</h3>
+              <select id="lb-assessment-select" style="padding:0.45rem 0.7rem;border:1px solid var(--border);border-radius:8px;max-width:100%;"></select>
+            </div>
+            <p id="lb-my-summary" style="font-size:0.86rem;color:var(--muted);"></p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Rank</th>
+                    <th>Student</th>
+                    <th>Score</th>
+                    <th>Percentile</th>
+                  </tr>
+                </thead>
+                <tbody id="lb-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Attempt History &amp; Scorecards</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Test</th>
+                    <th>Score</th>
+                    <th>Rank</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="stu-history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Wrong-Answer Revise Mistakes Bank -->
+      <section id="tab-revision" class="tab-panel hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;">
+          <div>
+            <h3>Revise Mistakes &amp; Bookmarks</h3>
+            <p style="color:var(--muted);font-size:0.9rem;">Questions you answered wrongly are saved here automatically so you can master weak topics.</p>
+          </div>
+          <button id="rev-practice-btn" type="button" class="btn btn-amber btn-sm">Start Quick Re-Practice</button>
+        </div>
+
+        <div class="tabs" style="justify-content:flex-start;margin-bottom:1rem;">
+          <button type="button" class="tab-btn active rev-filter-btn" data-filter="wrong">Need Revision (<span id="rev-cnt-wrong">0</span>)</button>
+          <button type="button" class="tab-btn rev-filter-btn" data-filter="bookmarked">Bookmarked (<span id="rev-cnt-bm">0</span>)</button>
+          <button type="button" class="tab-btn rev-filter-btn" data-filter="mastered">Mastered (<span id="rev-cnt-mastered">0</span>)</button>
+          <button type="button" class="tab-btn rev-filter-btn" data-filter="all">All (<span id="rev-cnt-all">0</span>)</button>
+        </div>
+
+        <div id="rev-practice-box" class="card hidden" style="margin-bottom:1rem;border-color:var(--amber);"></div>
+        <div id="revision-list" class="form-grid"></div>
+      </section>
+
+      <!-- Tab: Doubt-Solving Q&A Desk -->
+      <section id="tab-doubts" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <h3>Ask a Doubt</h3>
+            <form id="doubt-form" class="form-grid">
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="dbt-subject">Subject *</label>
+                  <input id="dbt-subject" required maxlength="80" placeholder="e.g. Mathematics" />
+                </div>
+                <div class="field">
+                  <label for="dbt-group">Batch Group</label>
+                  <select id="dbt-group">
+                    <option value="">General (All)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="dbt-title">Short Title *</label>
+                <input id="dbt-title" required minlength="3" maxlength="160" placeholder="e.g. Stuck on quadratic roots word problem" />
+              </div>
+              <div class="field">
+                <label for="dbt-body">Question Details *</label>
+                <textarea id="dbt-body" rows="4" required minlength="5" maxlength="3000" placeholder="Explain what you tried and where you got stuck..."></textarea>
+              </div>
+              <div class="field">
+                <label for="dbt-image">Attach Photo (Optional: PNG, JPG, WEBP)</label>
+                <input id="dbt-image" type="file" accept=".png,.jpg,.jpeg,.webp" />
+              </div>
+              <button type="submit" class="btn btn-primary">Post Doubt to Faculty</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <h3>Batch Q&amp;A Board</h3>
+              <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                <input id="dbt-search" type="search" placeholder="Search doubts..." style="padding:0.4rem 0.65rem;border:1px solid var(--border);border-radius:8px;font-size:0.84rem;" />
+                <select id="dbt-filter" style="padding:0.4rem 0.65rem;border:1px solid var(--border);border-radius:8px;font-size:0.84rem;">
+                  <option value="">All</option>
+                  <option value="open">Open</option>
+                  <option value="resolved">Resolved</option>
+                </select>
+              </div>
+            </div>
+            <div id="student-doubts-list" style="display:grid;gap:0.85rem;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: DPDP Privacy & Data -->
+      <section id="tab-privacy" class="tab-panel hidden">
+        <h3 style="margin-bottom:1rem;">Privacy &amp; Data Rights (DPDP Act, 2023)</h3>
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <h3>Your Controls</h3>
+            <label class="check-pill" style="padding:0.75rem 0.9rem;">
+              <input id="pref-show-leaderboard" type="checkbox" checked />
+              <span>Show my real name on Batch Leaderboards (uncheck to appear as &ldquo;Anonymous Learner&rdquo;)</span>
+            </label>
+            <div style="border-top:1px solid var(--border);padding-top:0.9rem;display:grid;gap:0.55rem;">
+              <strong>Download My Personal Data</strong>
+              <p style="font-size:0.86rem;color:var(--muted);">Export a JSON copy of your profile, consent record, groups, payments, test attempts, bookmarks, and doubts.</p>
+              <div>
+                <a href="/api/student/privacy/export" class="btn btn-primary btn-sm">Download My Data (JSON)</a>
+              </div>
+            </div>
+            <div style="border-top:1px solid var(--border);padding-top:0.9rem;display:flex;flex-wrap:wrap;gap:0.75rem;font-size:0.84rem;">
+              <a href="/privacy" target="_blank" rel="noopener" style="color:var(--indigo);font-weight:600;">Read Privacy Policy &rarr;</a>
+              <a href="/terms" target="_blank" rel="noopener" style="color:var(--indigo);font-weight:600;">Terms &amp; Conditions &rarr;</a>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Submit Privacy / Deletion Request</h3>
+            <form id="privacy-req-form" class="form-grid">
+              <div class="field">
+                <label for="priv-req-type">Request Type *</label>
+                <select id="priv-req-type">
+                  <option value="deletion">Account &amp; Data Deletion</option>
+                  <option value="correction">Data Correction</option>
+                  <option value="grievance">Privacy Grievance</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="priv-req-details">Details</label>
+                <textarea id="priv-req-details" rows="3" maxlength="1500" placeholder="Optional reason for deletion, or details to correct..."></textarea>
+              </div>
+              <button type="submit" class="btn btn-danger btn-sm">Submit Request to Grievance Officer</button>
+            </form>
+
+            <div style="border-top:1px solid var(--border);padding-top:0.85rem;">
+              <strong style="font-size:0.86rem;display:block;margin-bottom:0.5rem;">Your Request History</strong>
+              <div id="privacy-req-list" style="display:grid;gap:0.5rem;"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Live Exam / Scorecard View -->
       <section id="tab-runner" class="tab-panel hidden">
+        <div class="scorecard-print-header">
+          <img src="/static/assets/logo-full.png" alt="Student Mission 2.0" style="height:44px;" />
+          <div style="text-align:right;font-size:0.85rem;color:#334155;">
+            <strong>Official Scorecard / Progress Report</strong><br/>
+            <span id="print-date-stamp"></span>
+          </div>
+        </div>
         <div class="card" style="margin-bottom:1rem;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
             <div>

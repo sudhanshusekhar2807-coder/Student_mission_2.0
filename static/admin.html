@@ -98,7 +98,9 @@
         <button data-tab="quizzes">Timed Quizzes</button>
         <button data-tab="mocks">Paid Mock Tests</button>
         <button data-tab="payments">Payment Approvals <span id="nav-pending-badge" class="badge badge-amber">0</span></button>
+        <button data-tab="doubts">Doubt Desk <span id="nav-doubts-badge" class="badge badge-indigo">0</span></button>
         <button data-tab="enquiries">Demo Enquiries</button>
+        <button data-tab="privacy">Privacy Requests <span id="nav-privacy-badge" class="badge badge-red">0</span></button>
       </nav>
 
       <div style="margin-top:auto;display:grid;gap:0.5rem;">
@@ -232,7 +234,10 @@
         </div>
 
         <div class="card">
-          <h3>Assign Students to Groups</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.75rem;">
+            <h3>Assign Students to Groups</h3>
+            <a href="/api/admin/export/students.csv" class="btn btn-outline btn-sm">Export Students CSV</a>
+          </div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -277,6 +282,7 @@
                 </label>
                 <div id="not-groups-picker" class="checkbox-group hidden"></div>
               </div>
+              <label class="check-pill"><input id="not-notify-email" type="checkbox" /> Also send Email Alert to target students (Brevo, max 50)</label>
               <button type="submit" class="btn btn-primary">Publish Notice</button>
             </form>
           </div>
@@ -321,6 +327,7 @@
                 </label>
                 <div id="mat-groups-picker" class="checkbox-group hidden"></div>
               </div>
+              <label class="check-pill"><input id="mat-notify-email" type="checkbox" /> Also send Email Alert to target students (Brevo, max 50)</label>
               <button type="submit" class="btn btn-primary">Publish Study Material</button>
             </form>
           </div>
@@ -367,6 +374,7 @@
                 </label>
                 <div id="qz-groups-picker" class="checkbox-group hidden"></div>
               </div>
+              <label class="check-pill"><input id="qz-notify-email" type="checkbox" /> Also send Email Alert to target students (Brevo, max 50)</label>
               <button type="submit" class="btn btn-primary">Create Quiz &amp; Add Questions</button>
             </form>
           </div>
@@ -424,6 +432,7 @@
                 </label>
                 <div id="mk-groups-picker" class="checkbox-group hidden"></div>
               </div>
+              <label class="check-pill"><input id="mk-notify-email" type="checkbox" /> Also send Email Alert to target students (Brevo, max 50)</label>
               <button type="submit" class="btn btn-amber">Create Paid Mock Test &amp; Add Questions</button>
             </form>
           </div>
@@ -442,11 +451,14 @@
             <h3>Mock Test Payment Approvals</h3>
             <p style="color:var(--muted);font-size:0.9rem;">Verify UTR &amp; screenshot. Approving grants the student <strong>unlimited attempts</strong> for that mock test.</p>
           </div>
-          <div class="tabs" style="margin:0;">
-            <button class="tab-btn active pay-filter-btn" data-status="">All</button>
-            <button class="tab-btn pay-filter-btn" data-status="pending">Pending</button>
-            <button class="tab-btn pay-filter-btn" data-status="approved">Approved</button>
-            <button class="tab-btn pay-filter-btn" data-status="rejected">Rejected</button>
+          <div style="display:flex;gap:0.65rem;flex-wrap:wrap;align-items:center;">
+            <a href="/api/admin/export/payments.csv" class="btn btn-outline btn-sm">Export Payments CSV</a>
+            <div class="tabs" style="margin:0;">
+              <button class="tab-btn active pay-filter-btn" data-status="">All</button>
+              <button class="tab-btn pay-filter-btn" data-status="pending">Pending</button>
+              <button class="tab-btn pay-filter-btn" data-status="approved">Approved</button>
+              <button class="tab-btn pay-filter-btn" data-status="rejected">Rejected</button>
+            </div>
           </div>
         </div>
         <div class="table-wrap">
@@ -465,21 +477,68 @@
         </div>
       </section>
 
+      <!-- Tab: Doubt Desk -->
+      <section id="tab-doubts" class="tab-panel hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;">
+          <div>
+            <h3>Student Doubt Desk</h3>
+            <p style="color:var(--muted);font-size:0.9rem;">Reply to student questions (emails student automatically via Brevo) and mark resolved.</p>
+          </div>
+          <div class="tabs" style="margin:0;">
+            <button class="tab-btn active doubt-filter-btn" data-status="">All</button>
+            <button class="tab-btn doubt-filter-btn" data-status="open">Open</button>
+            <button class="tab-btn doubt-filter-btn" data-status="resolved">Resolved</button>
+          </div>
+        </div>
+        <div id="admin-doubts-list" style="display:grid;gap:0.85rem;"></div>
+      </section>
+
       <!-- Tab: Enquiries -->
       <section id="tab-enquiries" class="tab-panel hidden">
-        <h3 style="margin-bottom:1rem;">Public Demo &amp; Admission Enquiries</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;">
+          <h3>Public Demo &amp; Admission Enquiries</h3>
+          <div style="display:flex;gap:0.65rem;flex-wrap:wrap;align-items:center;">
+            <select id="enq-status-filter" style="padding:0.45rem 0.7rem;border:1px solid var(--border);border-radius:8px;font-size:0.86rem;">
+              <option value="">All Statuses</option>
+              <option value="new">New</option>
+              <option value="contacted">Contacted</option>
+              <option value="demo_booked">Demo Booked</option>
+              <option value="enrolled">Enrolled</option>
+              <option value="closed">Closed</option>
+            </select>
+            <a href="/api/admin/export/enquiries.csv" class="btn btn-outline btn-sm">Export Enquiries CSV</a>
+          </div>
+        </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Phone</th>
+                <th>Lead</th>
                 <th>Program &amp; Mode</th>
                 <th>Message</th>
-                <th>Date</th>
+                <th>Pipeline Status &amp; Note</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody id="enquiries-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: DPDP Privacy Requests -->
+      <section id="tab-privacy" class="tab-panel hidden">
+        <h3 style="margin-bottom:1rem;">DPDP Privacy &amp; Deletion Requests</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Student</th>
+                <th>Type &amp; Details</th>
+                <th>Status &amp; Admin Note</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-privacy-tbody"></tbody>
           </table>
         </div>
       </section>

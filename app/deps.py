@@ -202,6 +202,14 @@ def parse_iso_utc(ts: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def csv_safe_cell(value: Any) -> str:
+    """Neutralize spreadsheet formula injection when exporting CSV cells."""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
 def finalize_attempt(
     conn: Any,
     attempt_id: int,

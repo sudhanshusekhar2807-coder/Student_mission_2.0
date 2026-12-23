@@ -31,6 +31,9 @@ _TABLES_WITH_ID = {
     "track_records",
     "otp_codes",
     "audit_logs",
+    "doubts",
+    "doubt_replies",
+    "privacy_requests",
 }
 
 
@@ -218,6 +221,7 @@ CREATE TABLE IF NOT EXISTS users (
     consent_at TEXT NOT NULL DEFAULT '',
     consent_version TEXT NOT NULL DEFAULT '',
     is_minor_guardian_consent INTEGER NOT NULL DEFAULT 0,
+    show_on_leaderboard INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
 
@@ -369,6 +373,9 @@ CREATE TABLE IF NOT EXISTS enquiries (
     target_program TEXT NOT NULL,
     mode TEXT NOT NULL DEFAULT 'Offline',
     message TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'new',
+    admin_note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -448,9 +455,64 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS revision_bookmarks (
+    student_id INTEGER NOT NULL,
+    question_id INTEGER NOT NULL,
+    bookmarked INTEGER NOT NULL DEFAULT 0,
+    mastered INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (student_id, question_id),
+    FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (question_id) REFERENCES questions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS doubts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    group_id INTEGER,
+    subject TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    image_path TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'resolved')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS doubt_replies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doubt_id INTEGER NOT NULL,
+    author_id INTEGER,
+    author_role TEXT NOT NULL CHECK(author_role IN ('admin', 'student')),
+    body TEXT NOT NULL,
+    image_path TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (doubt_id) REFERENCES doubts(id) ON DELETE CASCADE,
+    FOREIGN KEY (author_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS privacy_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    request_type TEXT NOT NULL CHECK(request_type IN ('deletion', 'correction', 'grievance')),
+    details TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'in_review', 'completed', 'rejected')),
+    admin_note TEXT NOT NULL DEFAULT '',
+    resolved_by INTEGER,
+    resolved_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (resolved_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_rate_limits_key_time ON rate_limits (key, created_at);
 CREATE INDEX IF NOT EXISTS idx_otp_codes_lookup ON otp_codes (LOWER(email), purpose, consumed);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (id);
+CREATE INDEX IF NOT EXISTS idx_doubts_group_status ON doubts (group_id, status);
+CREATE INDEX IF NOT EXISTS idx_doubt_replies_doubt ON doubt_replies (doubt_id);
+CREATE INDEX IF NOT EXISTS idx_privacy_requests_status ON privacy_requests (status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_mock_payments_active_utr ON mock_payments (LOWER(utr_number)) WHERE status IN ('pending', 'approved');
 CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_active ON attempts (student_id, assessment_id) WHERE status = 'in_progress';
 """
@@ -504,6 +566,10 @@ def init_db() -> None:
             conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_at TEXT NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_version TEXT NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_minor_guardian_consent INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS show_on_leaderboard INTEGER NOT NULL DEFAULT 1")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'new'")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS admin_note TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS updated_at TEXT NOT NULL DEFAULT ''")
         else:
             conn.executescript(SQLITE_SCHEMA_SQL)
             user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
@@ -517,6 +583,15 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE users ADD COLUMN consent_version TEXT NOT NULL DEFAULT ''")
             if "is_minor_guardian_consent" not in user_cols:
                 conn.execute("ALTER TABLE users ADD COLUMN is_minor_guardian_consent INTEGER NOT NULL DEFAULT 0")
+            if "show_on_leaderboard" not in user_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN show_on_leaderboard INTEGER NOT NULL DEFAULT 1")
+            enq_cols = {r[1] for r in conn.execute("PRAGMA table_info(enquiries)").fetchall()}
+            if "status" not in enq_cols:
+                conn.execute("ALTER TABLE enquiries ADD COLUMN status TEXT NOT NULL DEFAULT 'new'")
+            if "admin_note" not in enq_cols:
+                conn.execute("ALTER TABLE enquiries ADD COLUMN admin_note TEXT NOT NULL DEFAULT ''")
+            if "updated_at" not in enq_cols:
+                conn.execute("ALTER TABLE enquiries ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
 
         now = utc_now_iso()
 

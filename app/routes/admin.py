@@ -18,12 +18,14 @@ from app.deps import (
     ALLOWED_LINK_TABLES,
     ALLOWED_MATERIAL_EXTS,
     MAX_UPLOAD_BYTES,
+    csv_safe_cell,
     log_audit_event,
     require_admin,
     save_upload_file,
     serve_stored_file,
     validate_external_url,
 )
+from app.email_service import send_batch_alert_email, send_doubt_reply_email, send_payment_status_email
 from app.storage import delete_bytes
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin)])
@@ -61,6 +63,21 @@ class NoticeCreate(BaseModel):
     priority: str = Field(default="normal")
     target_all: bool = True
     group_ids: list[int] = Field(default_factory=list)
+    notify_email: bool = False
+
+
+class EnquiryUpdateInput(BaseModel):
+    status: str = Field(..., pattern="^(new|contacted|demo_booked|enrolled|closed)$")
+    admin_note: str = Field(default="", max_length=500)
+
+
+class DoubtStatusInput(BaseModel):
+    status: str = Field(..., pattern="^(open|resolved)$")
+
+
+class PrivacyRequestReviewInput(BaseModel):
+    status: str = Field(..., pattern="^(pending|in_review|completed|rejected)$")
+    admin_note: str = Field(default="", max_length=800)
 
 
 class QuestionInput(BaseModel):
@@ -172,6 +189,41 @@ def _fetch_group_map(conn: sqlite3.Connection, link_table: str, fk_col: str) -> 
     return mapping
 
 
+def _get_target_student_emails(conn: sqlite3.Connection, target_all: bool, group_ids: list[int]) -> list[tuple[str, str]]:
+    if target_all:
+        rows = conn.execute(
+            "SELECT email, name FROM users WHERE role = 'student' AND is_active = 1 ORDER BY id DESC"
+        ).fetchall()
+    else:
+        clean_ids = sorted(set(group_ids))
+        if not clean_ids:
+            return []
+        placeholders = ",".join("?" for _ in clean_ids)
+        rows = conn.execute(
+            f"""SELECT DISTINCT u.email, u.name
+                FROM users u JOIN student_groups sg ON sg.student_id = u.id
+                WHERE u.role = 'student' AND u.is_active = 1 AND sg.group_id IN ({placeholders})""",
+            clean_ids,
+        ).fetchall()
+    return [(r["email"], r["name"]) for r in rows]
+
+
+def _csv_response(filename: str, headers: list[str], rows: list[list]) -> Response:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(headers)
+    for row in rows:
+        writer.writerow([csv_safe_cell(v) for v in row])
+    return Response(
+        content="\ufeff" + buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.get("/dashboard")
 def admin_dashboard(conn: sqlite3.Connection = Depends(get_db)) -> dict:
     """Return high-level metrics for Admin dashboard."""
@@ -185,6 +237,10 @@ def admin_dashboard(conn: sqlite3.Connection = Depends(get_db)) -> dict:
         "mock_tests": conn.execute("SELECT COUNT(*) FROM assessments WHERE type = 'mock_test'").fetchone()[0],
         "pending_payments": conn.execute("SELECT COUNT(*) FROM mock_payments WHERE status = 'pending'").fetchone()[0],
         "enquiries": conn.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0],
+        "open_doubts": conn.execute("SELECT COUNT(*) FROM doubts WHERE status = 'open'").fetchone()[0],
+        "pending_privacy_requests": conn.execute(
+            "SELECT COUNT(*) FROM privacy_requests WHERE status IN ('pending', 'in_review')"
+        ).fetchone()[0],
     }
 
 
@@ -424,7 +480,12 @@ def create_notice(
     notice_id = cur.lastrowid
     _sync_target_groups(conn, "notice_groups", "notice_id", notice_id, payload.target_all, payload.group_ids)
     conn.commit()
-    return {"id": notice_id, "message": "Notice published."}
+    emailed = 0
+    if payload.notify_email:
+        recipients = _get_target_student_emails(conn, payload.target_all, payload.group_ids)
+        emailed = send_batch_alert_email(recipients, "Notice", payload.title.strip(), payload.body.strip())
+    msg = f"Notice published. (Emailed {emailed} student(s).)" if emailed else "Notice published."
+    return {"id": notice_id, "emailed_count": emailed, "message": msg}
 
 
 @router.delete("/notices/{notice_id}")
@@ -458,6 +519,7 @@ async def create_material(
     target_all: bool = Form(True),
     group_ids: str = Form(""),
     external_url: str = Form(""),
+    notify_email: bool = Form(False),
     file: Optional[UploadFile] = File(default=None),
     admin: dict = Depends(require_admin),
     conn: sqlite3.Connection = Depends(get_db),
@@ -506,7 +568,17 @@ async def create_material(
     material_id = cur.lastrowid
     _sync_target_groups(conn, "material_groups", "material_id", material_id, target_all, parsed_groups)
     conn.commit()
-    return {"id": material_id, "message": "Study material published."}
+    emailed = 0
+    if notify_email:
+        recipients = _get_target_student_emails(conn, target_all, parsed_groups)
+        emailed = send_batch_alert_email(
+            recipients,
+            "Study Material",
+            title.strip(),
+            f"Subject: {subject.strip()}. {description.strip()}",
+        )
+    msg = f"Study material published. (Emailed {emailed} student(s).)" if emailed else "Study material published."
+    return {"id": material_id, "emailed_count": emailed, "message": msg}
 
 
 @router.get("/materials/{material_id}/file")
@@ -633,6 +705,7 @@ async def create_assessment(
     target_all: bool = Form(True),
     group_ids: str = Form(""),
     is_published: bool = Form(True),
+    notify_email: bool = Form(False),
     questions_json: str = Form(""),
     qr_image: Optional[UploadFile] = File(default=None),
     admin: dict = Depends(require_admin),
@@ -718,10 +791,22 @@ async def create_assessment(
         added_questions = _insert_questions(conn, assessment_id, q_models)
 
     conn.commit()
+    emailed = 0
+    if notify_email and is_published:
+        recipients = _get_target_student_emails(conn, target_all, parsed_groups)
+        kind = "Timed Quiz" if type == "quiz" else "Paid Mock Test"
+        emailed = send_batch_alert_email(
+            recipients,
+            kind,
+            title.strip(),
+            f"{time_limit_minutes} min &bull; {description.strip()}".replace("&bull;", "|"),
+        )
+    base_msg = f"{'Timed quiz' if type == 'quiz' else 'Paid mock test'} created."
     return {
         "id": assessment_id,
         "added_questions": added_questions,
-        "message": f"{'Timed quiz' if type == 'quiz' else 'Paid mock test'} created.",
+        "emailed_count": emailed,
+        "message": f"{base_msg} (Emailed {emailed} student(s).)" if emailed else base_msg,
     }
 
 
@@ -957,6 +1042,19 @@ def review_payment(
         f"student_id={row['student_id']} assessment_id={row['assessment_id']} utr={row['utr_number']}",
     )
     conn.commit()
+    try:
+        info = conn.execute(
+            """SELECT u.email, u.name, a.title AS mock_title
+               FROM users u JOIN assessments a ON a.id = ?
+               WHERE u.id = ?""",
+            (row["assessment_id"], row["student_id"]),
+        ).fetchone()
+        if info:
+            send_payment_status_email(
+                info["email"], info["name"], info["mock_title"], new_status, payload.admin_note.strip()
+            )
+    except Exception:
+        pass
     return {
         "status": new_status,
         "message": (
@@ -968,10 +1066,359 @@ def review_payment(
 
 
 @router.get("/enquiries")
-def list_enquiries(conn: sqlite3.Connection = Depends(get_db)) -> dict:
-    """List public admission/demo enquiries."""
-    rows = conn.execute("SELECT * FROM enquiries ORDER BY id DESC").fetchall()
+def list_enquiries(status_filter: Optional[str] = None, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List public admission/demo enquiries with optional pipeline status filter."""
+    if status_filter in ("new", "contacted", "demo_booked", "enrolled", "closed"):
+        rows = conn.execute("SELECT * FROM enquiries WHERE status = ? ORDER BY id DESC", (status_filter,)).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM enquiries ORDER BY id DESC").fetchall()
     return {"enquiries": [dict(r) for r in rows]}
+
+
+@router.patch("/enquiries/{enquiry_id}")
+def update_enquiry(
+    enquiry_id: int,
+    payload: EnquiryUpdateInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Update enquiry pipeline status and follow-up note."""
+    cur = conn.execute(
+        "UPDATE enquiries SET status = ?, admin_note = ?, updated_at = ? WHERE id = ?",
+        (payload.status, payload.admin_note.strip(), utc_now_iso(), enquiry_id),
+    )
+    if cur.rowcount == 0:
+        conn.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Enquiry not found.")
+    log_audit_event(conn, admin["id"], f"enquiry_{payload.status}", "enquiry", enquiry_id, payload.admin_note.strip()[:120])
+    conn.commit()
+    return {"message": "Enquiry updated."}
+
+
+@router.delete("/enquiries/{enquiry_id}")
+def delete_enquiry(
+    enquiry_id: int,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Delete an enquiry entry."""
+    cur = conn.execute("DELETE FROM enquiries WHERE id = ?", (enquiry_id,))
+    if cur.rowcount == 0:
+        conn.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Enquiry not found.")
+    log_audit_event(conn, admin["id"], "delete_enquiry", "enquiry", enquiry_id)
+    conn.commit()
+    return {"message": "Enquiry deleted."}
+
+
+@router.get("/export/students.csv")
+def export_students_csv(conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    """Export registered students and assigned batch groups as formula-safe CSV."""
+    rows = conn.execute(
+        "SELECT id, name, email, phone, is_active, consent_accepted, consent_version, created_at FROM users WHERE role = 'student' ORDER BY id DESC"
+    ).fetchall()
+    group_map = _fetch_group_map(conn, "student_groups", "student_id")
+    csv_rows = [
+        [
+            r["id"],
+            r["name"],
+            r["email"],
+            r["phone"],
+            "Active" if r["is_active"] else "Inactive",
+            "; ".join(g["name"] for g in group_map.get(int(r["id"]), [])),
+            "Yes" if r["consent_accepted"] else "No",
+            r["consent_version"],
+            r["created_at"],
+        ]
+        for r in rows
+    ]
+    return _csv_response(
+        "students.csv",
+        ["ID", "Name", "Email", "Phone", "Status", "Groups", "DPDP Consent", "Policy Version", "Joined At"],
+        csv_rows,
+    )
+
+
+@router.get("/export/enquiries.csv")
+def export_enquiries_csv(conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    """Export demo & admission enquiries as formula-safe CSV."""
+    rows = conn.execute("SELECT * FROM enquiries ORDER BY id DESC").fetchall()
+    csv_rows = [
+        [
+            r["id"],
+            r["name"],
+            r["phone"],
+            r["target_program"],
+            r["mode"],
+            r["status"],
+            r["admin_note"],
+            r["message"],
+            r["created_at"],
+        ]
+        for r in rows
+    ]
+    return _csv_response(
+        "enquiries.csv",
+        ["ID", "Name", "Phone", "Target Program", "Mode", "Status", "Admin Note", "Message", "Created At"],
+        csv_rows,
+    )
+
+
+@router.get("/export/payments.csv")
+def export_payments_csv(conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    """Export mock test payment records as formula-safe CSV."""
+    rows = conn.execute(
+        """SELECT mp.id, u.name AS student_name, u.email AS student_email, u.phone AS student_phone,
+                  a.title AS mock_title, mp.amount_inr, mp.utr_number, mp.status,
+                  mp.admin_note, mp.reviewed_at, mp.created_at
+           FROM mock_payments mp
+           JOIN users u ON u.id = mp.student_id
+           JOIN assessments a ON a.id = mp.assessment_id
+           ORDER BY mp.id DESC"""
+    ).fetchall()
+    csv_rows = [
+        [
+            r["id"],
+            r["student_name"],
+            r["student_email"],
+            r["student_phone"],
+            r["mock_title"],
+            r["amount_inr"],
+            r["utr_number"],
+            r["status"],
+            r["admin_note"],
+            r["reviewed_at"],
+            r["created_at"],
+        ]
+        for r in rows
+    ]
+    return _csv_response(
+        "payments.csv",
+        ["ID", "Student", "Email", "Phone", "Mock Test", "Amount (INR)", "UTR", "Status", "Admin Note", "Reviewed At", "Submitted At"],
+        csv_rows,
+    )
+
+
+@router.get("/export/assessments/{assessment_id}/results.csv")
+def export_assessment_results_csv(assessment_id: int, conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    """Export assessment attempt results as formula-safe CSV."""
+    a_row = conn.execute("SELECT title FROM assessments WHERE id = ?", (assessment_id,)).fetchone()
+    if not a_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found.")
+    rows = conn.execute(
+        """SELECT atp.*, u.name AS student_name, u.email AS student_email
+           FROM attempts atp JOIN users u ON u.id = atp.student_id
+           WHERE atp.assessment_id = ? AND atp.status != 'in_progress'
+           ORDER BY atp.score DESC, atp.submitted_at ASC""",
+        (assessment_id,),
+    ).fetchall()
+    csv_rows = [
+        [
+            idx,
+            r["student_name"],
+            r["student_email"],
+            r["score"],
+            r["total_marks"],
+            r["correct_count"],
+            r["wrong_count"],
+            r["unanswered_count"],
+            r["status"],
+            r["submitted_at"],
+        ]
+        for idx, r in enumerate(rows, start=1)
+    ]
+    return _csv_response(
+        f"assessment-{assessment_id}-results.csv",
+        ["Rank", "Student", "Email", "Score", "Total Marks", "Correct", "Wrong", "Unanswered", "Status", "Submitted At"],
+        csv_rows,
+    )
+
+
+def _serialize_admin_doubts(conn: sqlite3.Connection, doubt_rows: list) -> list[dict]:
+    if not doubt_rows:
+        return []
+    d_ids = [int(r["id"]) for r in doubt_rows]
+    placeholders = ",".join("?" for _ in d_ids)
+    reply_rows = conn.execute(
+        f"""SELECT dr.*, COALESCE(u.name, CASE WHEN dr.author_role = 'admin' THEN 'Faculty' ELSE 'Student' END) AS author_name
+            FROM doubt_replies dr
+            LEFT JOIN users u ON u.id = dr.author_id
+            WHERE dr.doubt_id IN ({placeholders})
+            ORDER BY dr.id ASC""",
+        d_ids,
+    ).fetchall()
+    replies_by_doubt: dict[int, list[dict]] = {}
+    for rr in reply_rows:
+        rd = dict(rr)
+        rd["has_image"] = bool(rd.pop("image_path", ""))
+        replies_by_doubt.setdefault(int(rd["doubt_id"]), []).append(rd)
+    out = []
+    for dr in doubt_rows:
+        item = dict(dr)
+        item["has_image"] = bool(item.pop("image_path", ""))
+        item["replies"] = replies_by_doubt.get(int(item["id"]), [])
+        item["reply_count"] = len(item["replies"])
+        out.append(item)
+    return out
+
+
+@router.get("/doubts")
+def list_admin_doubts(status_filter: Optional[str] = None, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List student doubts for faculty resolution."""
+    if status_filter in ("open", "resolved"):
+        rows = conn.execute(
+            """SELECT d.*, u.name AS student_name, u.email AS student_email, g.name AS group_name
+               FROM doubts d
+               JOIN users u ON u.id = d.student_id
+               LEFT JOIN groups g ON g.id = d.group_id
+               WHERE d.status = ?
+               ORDER BY d.updated_at DESC, d.id DESC LIMIT 200""",
+            (status_filter,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT d.*, u.name AS student_name, u.email AS student_email, g.name AS group_name
+               FROM doubts d
+               JOIN users u ON u.id = d.student_id
+               LEFT JOIN groups g ON g.id = d.group_id
+               ORDER BY CASE d.status WHEN 'open' THEN 0 ELSE 1 END, d.updated_at DESC, d.id DESC LIMIT 200"""
+        ).fetchall()
+    return {"doubts": _serialize_admin_doubts(conn, rows)}
+
+
+@router.post("/doubts/{doubt_id}/reply", status_code=status.HTTP_201_CREATED)
+async def admin_reply_doubt(
+    doubt_id: int,
+    body: str = Form(...),
+    mark_resolved: bool = Form(False),
+    image: Optional[UploadFile] = File(default=None),
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Post a faculty reply to a student doubt and optionally mark it resolved."""
+    row = conn.execute(
+        """SELECT d.*, u.email AS student_email, u.name AS student_name
+           FROM doubts d JOIN users u ON u.id = d.student_id WHERE d.id = ?""",
+        (doubt_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Doubt not found.")
+    clean_body = body.strip()
+    if len(clean_body) < 2 or len(clean_body) > 3000:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Reply must be 2 to 3000 characters.")
+
+    img_path = ""
+    if image and image.filename:
+        img_path, _ = await save_upload_file(image, "doubts", ALLOWED_IMAGE_EXTS)
+
+    now = utc_now_iso()
+    cur = conn.execute(
+        """INSERT INTO doubt_replies (doubt_id, author_id, author_role, body, image_path, created_at)
+           VALUES (?, ?, 'admin', ?, ?, ?)""",
+        (doubt_id, admin["id"], clean_body, img_path, now),
+    )
+    new_status = "resolved" if mark_resolved else row["status"]
+    conn.execute("UPDATE doubts SET status = ?, updated_at = ? WHERE id = ?", (new_status, now, doubt_id))
+    log_audit_event(conn, admin["id"], "doubt_reply", "doubt", doubt_id, f"resolved={mark_resolved}")
+    conn.commit()
+    try:
+        send_doubt_reply_email(row["student_email"], row["student_name"], row["title"], clean_body)
+    except Exception:
+        pass
+    return {"id": cur.lastrowid, "status": new_status, "message": "Reply posted!"}
+
+
+@router.patch("/doubts/{doubt_id}/status")
+def admin_update_doubt_status(
+    doubt_id: int,
+    payload: DoubtStatusInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    cur = conn.execute(
+        "UPDATE doubts SET status = ?, updated_at = ? WHERE id = ?",
+        (payload.status, utc_now_iso(), doubt_id),
+    )
+    if cur.rowcount == 0:
+        conn.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Doubt not found.")
+    log_audit_event(conn, admin["id"], f"doubt_{payload.status}", "doubt", doubt_id)
+    conn.commit()
+    return {"message": f"Doubt marked {payload.status}."}
+
+
+@router.delete("/doubts/{doubt_id}")
+def admin_delete_doubt(
+    doubt_id: int,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    d_row = conn.execute("SELECT image_path, title FROM doubts WHERE id = ?", (doubt_id,)).fetchone()
+    if not d_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Doubt not found.")
+    r_rows = conn.execute("SELECT image_path FROM doubt_replies WHERE doubt_id = ?", (doubt_id,)).fetchall()
+    conn.execute("DELETE FROM doubts WHERE id = ?", (doubt_id,))
+    log_audit_event(conn, admin["id"], "delete_doubt", "doubt", doubt_id, d_row["title"])
+    conn.commit()
+    if d_row["image_path"]:
+        delete_bytes(d_row["image_path"])
+    for rr in r_rows:
+        if rr["image_path"]:
+            delete_bytes(rr["image_path"])
+    return {"message": "Doubt deleted."}
+
+
+@router.get("/doubts/{doubt_id}/image")
+def get_admin_doubt_image(doubt_id: int, conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    row = conn.execute("SELECT image_path FROM doubts WHERE id = ?", (doubt_id,)).fetchone()
+    if not row or not row["image_path"]:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found.")
+    return serve_stored_file(row["image_path"])
+
+
+@router.get("/doubt-replies/{reply_id}/image")
+def get_admin_reply_image(reply_id: int, conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    row = conn.execute("SELECT image_path FROM doubt_replies WHERE id = ?", (reply_id,)).fetchone()
+    if not row or not row["image_path"]:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found.")
+    return serve_stored_file(row["image_path"])
+
+
+@router.get("/privacy-requests")
+def list_privacy_requests(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List student DPDP privacy/deletion/grievance requests."""
+    rows = conn.execute(
+        """SELECT pr.*, u.name AS student_name, u.email AS student_email, u.phone AS student_phone
+           FROM privacy_requests pr JOIN users u ON u.id = pr.student_id
+           ORDER BY CASE pr.status WHEN 'pending' THEN 0 WHEN 'in_review' THEN 1 ELSE 2 END, pr.id DESC"""
+    ).fetchall()
+    return {"requests": [dict(r) for r in rows]}
+
+
+@router.patch("/privacy-requests/{request_id}")
+def review_privacy_request(
+    request_id: int,
+    payload: PrivacyRequestReviewInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Update status and admin note on a student DPDP request."""
+    now = utc_now_iso()
+    resolved_at = now if payload.status in ("completed", "rejected") else ""
+    cur = conn.execute(
+        """UPDATE privacy_requests
+           SET status = ?, admin_note = ?, resolved_by = ?, resolved_at = ?
+           WHERE id = ?""",
+        (payload.status, payload.admin_note.strip(), admin["id"], resolved_at, request_id),
+    )
+    if cur.rowcount == 0:
+        conn.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Privacy request not found.")
+    log_audit_event(
+        conn, admin["id"], f"dpdp_request_{payload.status}", "privacy_request", request_id, payload.admin_note.strip()[:120]
+    )
+    conn.commit()
+    return {"message": "Privacy request updated."}
 
 
 @router.get("/audit-logs")
