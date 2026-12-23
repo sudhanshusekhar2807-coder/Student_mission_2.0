@@ -13,7 +13,8 @@ from typing import Optional
 import httpx
 from fastapi import HTTPException, status
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
+FALLBACK_GEMINI_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 
@@ -44,16 +45,24 @@ def _call_gemini(
             detail="AI service is not configured yet. Add GEMINI_API_KEY in Vercel Environment Variables to enable AI features.",
         )
 
-    model = get_gemini_model()
-    url = f"{GEMINI_API_BASE}/{model}:generateContent"
+    primary = get_gemini_model()
+    candidates = [primary, *(m for m in FALLBACK_GEMINI_MODELS if m != primary)]
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": api_key,
     }
     own_client = client is None
     cli = client or httpx.Client(timeout=timeout)
+    resp = None
+    last_model = primary
     try:
-        resp = cli.post(url, headers=headers, json=payload)
+        for model in candidates:
+            last_model = model
+            url = f"{GEMINI_API_BASE}/{model}:generateContent"
+            resp = cli.post(url, headers=headers, json=payload)
+            if resp.status_code != 404:
+                break
+            print("GEMINI_MODEL_404_FALLBACK", {"model": model}, flush=True)
     except httpx.TimeoutException:
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
@@ -68,22 +77,40 @@ def _call_gemini(
         if own_client:
             cli.close()
 
+    if resp is None:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="AI request failed.")
     if resp.status_code == 429:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="AI free-tier rate limit reached. Please wait a minute and try again.",
         )
     if resp.status_code in (401, 403):
-        print("GEMINI_API_AUTH_ERROR", {"status": resp.status_code}, flush=True)
+        print("GEMINI_API_AUTH_ERROR", {"status": resp.status_code, "model": last_model}, flush=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="AI API key was rejected by Gemini. Please verify GEMINI_API_KEY.",
         )
-    if resp.status_code != 200:
-        print("GEMINI_API_ERROR", {"status": resp.status_code}, flush=True)
+    if resp.status_code == 400:
+        err_msg = ""
+        try:
+            err_msg = str((resp.json().get("error") or {}).get("message") or "")[:180]
+        except Exception:
+            pass
+        print("GEMINI_API_BAD_REQUEST", {"status": 400, "model": last_model, "message": err_msg}, flush=True)
+        if "api key" in err_msg.lower():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Invalid GEMINI_API_KEY. Please check the key copied from Google AI Studio.",
+            )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"AI generation failed (status {resp.status_code}). Please try again.",
+            detail=f"AI request rejected: {err_msg or 'invalid request'}.",
+        )
+    if resp.status_code != 200:
+        print("GEMINI_API_ERROR", {"status": resp.status_code, "model": last_model}, flush=True)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AI generation failed (status {resp.status_code} on {last_model}). Please try again.",
         )
     try:
         return resp.json()
