@@ -30,6 +30,7 @@ function switchTab(tab) {
     quizzes: "Timed Quizzes Builder",
     mocks: "Paid Mock Tests & QR Setup",
     payments: "Payment Approvals Queue",
+    coupons: "Scholarship & Discount Coupons",
     doubts: "Student Doubt Desk",
     enquiries: "Demo & Admission Enquiries",
     privacy: "DPDP Privacy & Deletion Requests",
@@ -245,6 +246,14 @@ async function loadGroupsAndStudents() {
   tbody.innerHTML = (sData.students || [])
     .map((s) => {
       const assignedIds = new Set((s.groups || []).map((g) => g.id));
+      const phoneDigits = String(s.phone || "").replace(/\D/g, "");
+      const waDigits = phoneDigits.length === 10 ? `91${phoneDigits}` : phoneDigits;
+      const la = s.latest_attempt;
+      const waMsg = encodeURIComponent(
+        la
+          ? `Hello! Progress update from Student Mission 2.0 for ${s.name}:\nTest: ${la.assessment_title}\nScore: ${la.score}/${la.total_marks}\nCorrect: ${la.correct_count}, Wrong: ${la.wrong_count}\nKeep up the great preparation!`
+          : `Hello! Greetings from Student Mission 2.0 for ${s.name}. Log in to the Student Portal to access your batch notes and timed quizzes.`
+      );
       return `
         <tr>
           <td>
@@ -267,6 +276,7 @@ async function loadGroupsAndStudents() {
           </td>
           <td style="display:flex;gap:0.4rem;flex-wrap:wrap;">
             <button class="btn btn-primary btn-sm save-stu-groups-btn" data-id="${s.id}">Save Groups</button>
+            ${waDigits ? `<a href="https://wa.me/${waDigits}?text=${waMsg}" target="_blank" rel="noopener noreferrer" class="btn btn-sm wa-link-btn">WhatsApp Report</a>` : ""}
             <button class="btn btn-outline btn-sm toggle-stu-btn" data-id="${s.id}" data-active="${s.is_active ? 1 : 0}">
               ${s.is_active ? "Deactivate" : "Activate"}
             </button>
@@ -427,6 +437,12 @@ async function loadAssessments() {
   const mEl = document.getElementById("admin-mocks-list");
   mEl.innerHTML = mocks.length ? mocks.map(renderCard).join("") : `<p style="color:var(--muted);">No paid mock tests created yet.</p>`;
 
+  const cpnSel = document.getElementById("cpn-assessment");
+  if (cpnSel) {
+    cpnSel.innerHTML = `<option value="">All Paid Mock Tests</option>` +
+      mocks.map((m) => `<option value="${m.id}">${escapeHtml(m.title)} (₹${m.price_inr})</option>`).join("");
+  }
+
   [qEl, mEl].forEach((container) => {
     container.querySelectorAll(".manage-q-btn").forEach((b) =>
       b.addEventListener("click", () => openQuestionModal(Number(b.getAttribute("data-id"))))
@@ -461,11 +477,30 @@ async function loadAssessments() {
           const rows = dataRes.results || [];
           const exportBtn = `<div style="margin-bottom:0.75rem;text-align:right;"><a href="/api/admin/export/assessments/${aid}/results.csv" class="btn btn-outline btn-sm">Export Results CSV</a></div>`;
           const html = rows.length
-            ? `${exportBtn}<div class="table-wrap"><table><thead><tr><th>Rank</th><th>Student</th><th>Score</th><th>Status</th><th>Date</th></tr></thead><tbody>${rows
-                .map(
-                  (r, i) =>
-                    `<tr><td>#${i + 1}</td><td>${escapeHtml(r.student_name)}<br/><small>${escapeHtml(r.student_email)}</small></td><td><strong>${r.score}/${r.total_marks}</strong></td><td>${escapeHtml(r.status)}</td><td>${escapeHtml(formatDate(r.submitted_at))}</td></tr>`
-                )
+            ? `${exportBtn}<div class="table-wrap"><table><thead><tr><th>Rank</th><th>Student</th><th>Score</th><th>Flags</th><th>WhatsApp</th></tr></thead><tbody>${rows
+                .map((r, i) => {
+                  const digits = String(r.student_phone || "").replace(/\D/g, "");
+                  const waDigits = digits.length === 10 ? `91${digits}` : digits;
+                  const waText = encodeURIComponent(
+                    `Student Mission 2.0 — Progress Report\n` +
+                    `Student: ${r.student_name}\n` +
+                    `Test: ${r.assessment_title || b.getAttribute("data-title")}\n` +
+                    `Score: ${r.score}/${r.total_marks}\n` +
+                    `Rank: #${r.rank || i + 1}/${r.total_participants || rows.length} (Percentile: ${r.percentile ?? 0}%)\n` +
+                    `Accuracy: ${r.accuracy_pct ?? 0}% | Correct: ${r.correct_count}, Wrong: ${r.wrong_count}\n` +
+                    `Keep practicing consistently!`
+                  );
+                  const flags = Number(r.tab_switches || 0) > 0
+                    ? `<span class="badge badge-red">${r.tab_switches} tab switch(es)</span>`
+                    : `<span class="badge badge-green">Clean</span>`;
+                  return `<tr>
+                    <td>#${r.rank || i + 1}</td>
+                    <td>${escapeHtml(r.student_name)}<br/><small>${escapeHtml(r.student_email)}</small></td>
+                    <td><strong>${r.score}/${r.total_marks}</strong><br/><small>${escapeHtml(formatDate(r.submitted_at))}</small></td>
+                    <td>${flags}<br/><small>${escapeHtml(r.status)}</small></td>
+                    <td>${waDigits ? `<a href="https://wa.me/${waDigits}?text=${waText}" target="_blank" rel="noopener noreferrer" class="btn btn-sm wa-link-btn">Send</a>` : "-"}</td>
+                  </tr>`;
+                })
                 .join("")}</tbody></table></div>`
             : `<p style="color:var(--muted);">No student attempts submitted yet.</p>`;
           openInfoModal(`Leaderboard: ${b.getAttribute("data-title")}`, html);
@@ -999,6 +1034,64 @@ function resetTrackForm() {
   document.getElementById("track-cancel-edit").classList.add("hidden");
 }
 
+async function loadCoupons() {
+  const el = document.getElementById("admin-coupons-list");
+  if (!el) return;
+  const data = await apiFetch("/api/admin/coupons");
+  const rows = data.coupons || [];
+  el.innerHTML = rows.length
+    ? rows
+        .map(
+          (c) => `<div style="border:1px solid var(--border);border-radius:10px;padding:0.85rem;display:grid;gap:0.35rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
+              <div>
+                <strong style="font-size:1rem;">${escapeHtml(c.code)}</strong>
+                <span class="badge ${c.discount_percent === 100 ? "badge-green" : "badge-amber"}">${c.discount_percent}% OFF</span>
+                <span class="badge ${c.is_active ? "badge-indigo" : "badge-slate"}">${c.is_active ? "Active" : "Paused"}</span>
+              </div>
+              <div style="display:flex;gap:0.35rem;">
+                <button type="button" class="btn btn-outline btn-sm toggle-cpn-btn" data-id="${c.id}" data-active="${c.is_active ? 1 : 0}">${c.is_active ? "Pause" : "Activate"}</button>
+                <button type="button" class="btn btn-danger btn-sm del-cpn-btn" data-id="${c.id}">Delete</button>
+              </div>
+            </div>
+            <small style="color:var(--muted);">
+              Used: <strong>${c.used_count}</strong>${c.max_uses > 0 ? ` / ${c.max_uses}` : " (Unlimited)"} &bull;
+              For: <strong>${escapeHtml(c.assessment_title || "All Paid Mock Tests")}</strong>
+              ${c.expires_at ? ` &bull; Expires: <strong>${escapeHtml(c.expires_at)}</strong>` : ""}
+            </small>
+          </div>`
+        )
+        .join("")
+    : `<p style="color:var(--muted);">No coupon codes created yet.</p>`;
+
+  el.querySelectorAll(".toggle-cpn-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        await apiFetch(`/api/admin/coupons/${b.getAttribute("data-id")}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: b.getAttribute("data-active") !== "1" }),
+        });
+        showToast("Coupon updated.", "success");
+        await loadCoupons();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+  el.querySelectorAll(".del-cpn-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        await apiFetch(`/api/admin/coupons/${b.getAttribute("data-id")}`, { method: "DELETE" });
+        showToast("Coupon deleted.", "success");
+        await loadCoupons();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+}
+
 async function refreshAll() {
   await Promise.all([
     loadOverview(),
@@ -1009,6 +1102,7 @@ async function refreshAll() {
     loadMaterials(),
     loadAssessments(),
     loadPayments(),
+    loadCoupons(),
     loadAdminDoubts(),
     loadEnquiries(),
     loadAdminPrivacyRequests(),
@@ -1048,6 +1142,29 @@ async function init() {
   });
 
   document.getElementById("enq-status-filter")?.addEventListener("change", loadEnquiries);
+
+  document.getElementById("coupon-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const assessVal = document.getElementById("cpn-assessment").value;
+    try {
+      const res = await apiFetch("/api/admin/coupons", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: document.getElementById("cpn-code").value.trim().toUpperCase(),
+          discount_percent: Number(document.getElementById("cpn-discount").value || 50),
+          max_uses: Number(document.getElementById("cpn-max-uses").value || 0),
+          expires_at: document.getElementById("cpn-expiry").value || "",
+          assessment_id: assessVal ? Number(assessVal) : null,
+        }),
+      });
+      e.target.reset();
+      showToast(res.message, "success");
+      await loadCoupons();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
 
   // Login
   const adminLoginFormEl = document.getElementById("admin-login-form");
@@ -1435,6 +1552,9 @@ async function init() {
     fd.append("target_all", targetAll ? "true" : "false");
     fd.append("group_ids", JSON.stringify(targetAll ? [] : getSelectedGroupIds("qz-groups-picker")));
     fd.append("notify_email", document.getElementById("qz-notify-email")?.checked ? "true" : "false");
+    fd.append("shuffle_questions", document.getElementById("qz-shuffle")?.checked ? "true" : "false");
+    fd.append("anti_cheat_enabled", document.getElementById("qz-anticheat")?.checked ? "true" : "false");
+    fd.append("max_tab_switches", document.getElementById("qz-max-switches")?.value || "3");
 
     try {
       const res = await apiFetch("/api/admin/assessments", { method: "POST", body: fd });
@@ -1465,6 +1585,9 @@ async function init() {
     fd.append("target_all", targetAll ? "true" : "false");
     fd.append("group_ids", JSON.stringify(targetAll ? [] : getSelectedGroupIds("mk-groups-picker")));
     fd.append("notify_email", document.getElementById("mk-notify-email")?.checked ? "true" : "false");
+    fd.append("shuffle_questions", document.getElementById("mk-shuffle")?.checked ? "true" : "false");
+    fd.append("anti_cheat_enabled", document.getElementById("mk-anticheat")?.checked ? "true" : "false");
+    fd.append("max_tab_switches", document.getElementById("mk-max-switches")?.value || "3");
     const qrFile = document.getElementById("mk-qr");
     if (qrFile.files.length) fd.append("qr_image", qrFile.files[0]);
 
@@ -1500,6 +1623,7 @@ async function init() {
               correct_option: document.getElementById("q-correct").value,
               marks: Number(document.getElementById("q-marks").value || 1),
               explanation: document.getElementById("q-exp").value.trim(),
+              topic: document.getElementById("q-topic")?.value.trim() || "",
             },
           ],
         }),

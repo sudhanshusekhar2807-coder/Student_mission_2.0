@@ -8,7 +8,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/png" href="/static/assets/logo-mark.png" />
+  <link rel="apple-touch-icon" href="/static/assets/logo-mark.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#0f172a" />
   <link rel="stylesheet" href="/static/css/styles.css" />
+  <script defer src="/static/js/pwa.js"></script>
   <script defer src="/static/js/va.js"></script>
   <script defer src="/_vercel/insights/script.js"></script>
 </head>
@@ -146,19 +150,20 @@
       </a>
 
       <nav class="portal-nav">
-        <button data-tab="notices" class="active">Notices <span id="cnt-notices" class="badge badge-amber">0</span></button>
-        <button data-tab="materials">Study Material <span id="cnt-materials" class="badge badge-indigo">0</span></button>
-        <button data-tab="quizzes">Timed Quizzes <span id="cnt-quizzes" class="badge badge-green">0</span></button>
-        <button data-tab="mocks">Paid Mock Tests <span id="cnt-mocks" class="badge badge-amber">0</span></button>
-        <button data-tab="analytics">Performance</button>
-        <button data-tab="revision">Revise Mistakes <span id="cnt-revision" class="badge badge-red">0</span></button>
-        <button data-tab="doubts">Ask Doubts <span id="cnt-doubts" class="badge badge-indigo">0</span></button>
-        <button data-tab="privacy">Privacy &amp; Data</button>
+        <button data-tab="notices" class="active"><span data-i18n="tab_notices">Notices</span> <span id="cnt-notices" class="badge badge-amber">0</span></button>
+        <button data-tab="materials"><span data-i18n="tab_materials">Study Material</span> <span id="cnt-materials" class="badge badge-indigo">0</span></button>
+        <button data-tab="quizzes"><span data-i18n="tab_quizzes">Timed Quizzes</span> <span id="cnt-quizzes" class="badge badge-green">0</span></button>
+        <button data-tab="mocks"><span data-i18n="tab_mocks">Paid Mock Tests</span> <span id="cnt-mocks" class="badge badge-amber">0</span></button>
+        <button data-tab="analytics"><span data-i18n="tab_analytics">Performance</span></button>
+        <button data-tab="revision"><span data-i18n="tab_revision">Revise Mistakes</span> <span id="cnt-revision" class="badge badge-red">0</span></button>
+        <button data-tab="doubts"><span data-i18n="tab_doubts">Ask Doubts</span> <span id="cnt-doubts" class="badge badge-indigo">0</span></button>
+        <button data-tab="privacy"><span data-i18n="tab_privacy">Privacy &amp; Data</span></button>
       </nav>
 
       <div style="margin-top:auto;display:grid;gap:0.5rem;">
-        <a href="/" class="btn btn-outline btn-sm" style="background:transparent;color:#e2e8f0;border-color:rgba(255,255,255,0.2);">Public Website</a>
-        <button id="logout-btn" class="btn btn-danger btn-sm">Logout</button>
+        <button type="button" class="btn btn-amber btn-sm pwa-install-btn hidden" data-i18n="btn_install_app">Install App</button>
+        <a href="/" class="btn btn-outline btn-sm" style="background:transparent;color:#e2e8f0;border-color:rgba(255,255,255,0.2);" data-i18n="btn_public_site">Public Website</a>
+        <button id="logout-btn" class="btn btn-danger btn-sm" data-i18n="btn_logout">Logout</button>
       </div>
     </aside>
 
@@ -167,25 +172,29 @@
         <div>
           <h2 id="student-greeting">Welcome!</h2>
           <div id="student-groups-bar" style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.35rem;"></div>
+          <div id="student-streak-strip" class="streak-strip"></div>
         </div>
-        <button id="refresh-btn" class="btn btn-outline btn-sm">Refresh Portal</button>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          <button id="lang-toggle-btn" type="button" class="btn btn-outline btn-sm lang-toggle-btn">हिन्दी</button>
+          <button id="refresh-btn" class="btn btn-outline btn-sm" data-i18n="btn_refresh">Refresh Portal</button>
+        </div>
       </div>
 
       <!-- Tab: Notices -->
       <section id="tab-notices" class="tab-panel">
-        <h3 style="margin-bottom:1rem;">Official Notices (All &amp; Your Batch Groups)</h3>
+        <h3 style="margin-bottom:1rem;" data-i18n="h_notices">Official Notices (All &amp; Your Batch Groups)</h3>
         <div id="notices-list" class="grid-2"></div>
       </section>
 
       <!-- Tab: Materials -->
       <section id="tab-materials" class="tab-panel hidden">
-        <h3 style="margin-bottom:1rem;">Study Material &amp; Notes</h3>
+        <h3 style="margin-bottom:1rem;" data-i18n="h_materials">Study Material &amp; Notes</h3>
         <div id="materials-list" class="grid-2"></div>
       </section>
 
       <!-- Tab: Timed Quizzes -->
       <section id="tab-quizzes" class="tab-panel hidden">
-        <h3 style="margin-bottom:1rem;">Timed Practice Quizzes</h3>
+        <h3 style="margin-bottom:1rem;" data-i18n="h_quizzes">Timed Practice Quizzes</h3>
         <div id="quizzes-list" class="grid-2"></div>
       </section>
 
@@ -193,8 +202,8 @@
       <section id="tab-mocks" class="tab-panel hidden">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;">
           <div>
-            <h3>Paid Mock Test Series</h3>
-            <p style="color:var(--muted);font-size:0.9rem;">Pay via the test&rsquo;s QR Code. Once Admin approves, unlock <strong>unlimited attempts</strong>.</p>
+            <h3 data-i18n="h_mocks">Paid Mock Test Series</h3>
+            <p style="color:var(--muted);font-size:0.9rem;">Pay via the test&rsquo;s QR Code (or apply a Scholarship Coupon). Once approved, unlock <strong>unlimited attempts</strong>.</p>
           </div>
         </div>
         <div id="mocks-list" class="grid-2"></div>
@@ -202,8 +211,28 @@
 
       <!-- Tab: Performance Analytics & Batch Leaderboard -->
       <section id="tab-analytics" class="tab-panel hidden">
-        <h3 style="margin-bottom:1rem;">Performance Analytics &amp; Batch Leaderboard</h3>
+        <h3 style="margin-bottom:1rem;" data-i18n="h_analytics">Performance Analytics, Streaks &amp; Weak-Topic Radar</h3>
         <div id="stu-kpi-grid" class="kpi-grid" style="margin-bottom:1.25rem;"></div>
+
+        <div class="card" style="margin-bottom:1.25rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+            <h3 data-i18n="h_badges">Streaks, XP &amp; Badges</h3>
+            <span id="stu-xp-summary" class="badge badge-amber">Level 1 &bull; 0 XP</span>
+          </div>
+          <div class="xp-bar"><div id="stu-xp-fill" class="xp-bar-fill" style="width:0%;"></div></div>
+          <div id="stu-badges-grid" class="badge-grid"></div>
+        </div>
+
+        <div class="grid-2" style="align-items:start;margin-bottom:1.25rem;">
+          <div class="card">
+            <h3 data-i18n="h_topic_radar">Topic Mastery Radar</h3>
+            <div id="stu-topic-radar" style="display:grid;gap:0.65rem;"></div>
+          </div>
+          <div class="card">
+            <h3 data-i18n="h_focus_plan">Personalized 7-Day Focus Plan</h3>
+            <div id="stu-focus-plan" style="display:grid;gap:0.5rem;"></div>
+          </div>
+        </div>
 
         <div class="card" style="margin-bottom:1.25rem;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
@@ -398,6 +427,11 @@
           </div>
         </div>
 
+        <div id="anticheat-bar" class="anticheat-bar hidden">
+          <span>Anti-Cheat Exam Mode Active &bull; Do not switch tabs or copy text. <strong id="anticheat-count">Tab Switches: 0 / 3</strong></span>
+          <button id="fullscreen-exam-btn" type="button" class="btn btn-outline btn-sm">Enter Fullscreen</button>
+        </div>
+
         <div id="scorecard-box" class="card hidden" style="margin-bottom:1rem;border-color:var(--emerald);"></div>
 
         <div id="palette-box" class="card" style="margin-bottom:1rem;">
@@ -421,14 +455,26 @@
         <button id="pay-modal-close" class="btn btn-outline btn-sm">&times;</button>
       </div>
       <div style="display:grid;gap:1rem;">
-        <div style="text-align:center;background:#f8fafc;padding:1rem;border-radius:12px;border:1px solid var(--border);">
+        <div style="display:flex;gap:0.5rem;align-items:flex-end;flex-wrap:wrap;background:var(--indigo-soft);padding:0.75rem;border-radius:10px;">
+          <div class="field" style="flex:1;min-width:160px;">
+            <label for="pay-coupon-input">Scholarship / Promo Coupon (Optional)</label>
+            <input id="pay-coupon-input" maxlength="32" placeholder="e.g. NAVO50 or TOPPER100" style="text-transform:uppercase;" />
+          </div>
+          <button id="pay-apply-coupon-btn" type="button" class="btn btn-outline btn-sm">Apply</button>
+        </div>
+        <p id="pay-coupon-status" class="hidden" style="font-size:0.84rem;font-weight:600;"></p>
+
+        <div id="pay-qr-section" style="text-align:center;background:#f8fafc;padding:1rem;border-radius:12px;border:1px solid var(--border);">
           <p style="font-weight:700;font-size:1.1rem;margin-bottom:0.5rem;">Amount to Pay: <span id="pay-amount" style="color:var(--indigo);">₹0</span></p>
           <img id="pay-qr-img" src="" alt="Payment QR Code" style="max-width:210px;max-height:210px;border-radius:10px;border:1px solid var(--border);background:#fff;padding:6px;" />
           <p id="pay-upi-text" style="font-size:0.86rem;color:var(--muted);margin-top:0.5rem;"></p>
         </div>
 
+        <button id="pay-claim-free-btn" type="button" class="btn btn-success hidden">Claim Free Access (100% Scholarship)</button>
+
         <form id="pay-proof-form" class="form-grid">
           <input type="hidden" id="pay-assessment-id" />
+          <input type="hidden" id="pay-coupon-applied" value="" />
           <div class="field">
             <label for="pay-utr">UTR / Transaction ID *</label>
             <input id="pay-utr" required minlength="6" placeholder="e.g. 429812345678" />

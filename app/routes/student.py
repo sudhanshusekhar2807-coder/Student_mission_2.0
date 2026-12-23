@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -48,6 +49,14 @@ class PrivacyPreferencesRequest(BaseModel):
 class PrivacyRequestCreate(BaseModel):
     request_type: str = Field(..., pattern="^(deletion|correction|grievance)$")
     details: str = Field(default="", max_length=1500)
+
+
+class ViolationInput(BaseModel):
+    event: str = Field(default="tab_switch", max_length=40)
+
+
+class CouponApplyInput(BaseModel):
+    code: str = Field(..., min_length=2, max_length=32)
 
 
 def _group_filter_clause(group_ids: list[int], link_table: str, fk_col: str, item_alias: str) -> tuple[str, list]:
@@ -175,6 +184,7 @@ def student_dashboard(
     ).fetchone()[0]
     lb_row = conn.execute("SELECT show_on_leaderboard FROM users WHERE id = ?", (sid,)).fetchone()
     show_on_lb = bool(lb_row["show_on_leaderboard"]) if lb_row else True
+    gamification = _compute_gamification(conn, sid)
 
     return {
         "student": {**student, "groups": groups, "show_on_leaderboard": show_on_lb},
@@ -184,6 +194,7 @@ def student_dashboard(
         "mock_tests": mock_tests,
         "revision_count": int(revision_wrong_count),
         "open_doubts_count": int(open_doubts_count),
+        "gamification": gamification,
     }
 
 
@@ -220,10 +231,129 @@ def get_mock_test_qr(
     return serve_stored_file(row["qr_image_path"])
 
 
+def _validate_coupon_for_test(conn: sqlite3.Connection, code_raw: str, assessment_row: sqlite3.Row) -> dict:
+    code = (code_raw or "").strip().upper()
+    if not code:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a coupon code.")
+    c_row = conn.execute("SELECT * FROM coupons WHERE UPPER(code) = ?", (code,)).fetchone()
+    if not c_row or not c_row["is_active"]:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid or inactive coupon code.")
+    if c_row["assessment_id"] is not None and int(c_row["assessment_id"]) != int(assessment_row["id"]):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This coupon is not valid for this mock test.")
+    if int(c_row["max_uses"] or 0) > 0 and int(c_row["used_count"] or 0) >= int(c_row["max_uses"]):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This coupon has reached its maximum usage limit.")
+    exp_raw = (c_row["expires_at"] or "").strip()
+    if exp_raw:
+        try:
+            exp_dt = parse_iso_utc(exp_raw if "T" in exp_raw else f"{exp_raw}T23:59:59+00:00")
+            if datetime.now(timezone.utc) > exp_dt:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This coupon has expired.")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+    orig = int(assessment_row["price_inr"] or 0)
+    pct = int(c_row["discount_percent"] or 0)
+    discount_amt = round(orig * (pct / 100.0))
+    final_price = max(0, orig - discount_amt)
+    return {
+        "coupon_id": int(c_row["id"]),
+        "code": c_row["code"],
+        "discount_percent": pct,
+        "original_price": orig,
+        "discount_amount": discount_amt,
+        "final_price": final_price,
+        "is_free": final_price == 0,
+    }
+
+
+def _consume_coupon_atomic(conn: sqlite3.Connection, coupon_id: int) -> None:
+    cur = conn.execute(
+        """UPDATE coupons
+           SET used_count = used_count + 1
+           WHERE id = ? AND is_active = 1 AND (max_uses = 0 OR used_count < max_uses)""",
+        (coupon_id,),
+    )
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Coupon is no longer available or usage limit reached.")
+
+
+@router.post("/mock-tests/{assessment_id}/apply-coupon")
+def apply_mock_coupon(
+    assessment_id: int,
+    payload: CouponApplyInput,
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Preview scholarship/discount coupon pricing for a paid mock test."""
+    test_row = conn.execute(
+        "SELECT * FROM assessments WHERE id = ? AND type = 'mock_test' AND is_published = 1",
+        (assessment_id,),
+    ).fetchone()
+    if not test_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mock test not found.")
+    if not student_can_access(conn, int(student["id"]), test_row["target_all"], "assessment_groups", "assessment_id", assessment_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Mock test not available for your group.")
+    info = _validate_coupon_for_test(conn, payload.code, test_row)
+    return {
+        **info,
+        "message": (
+            f"100% Scholarship applied! Unlock {test_row['title']} for FREE."
+            if info["is_free"]
+            else f"Coupon {info['code']} applied! Pay ₹{info['final_price']} (saved ₹{info['discount_amount']})."
+        ),
+    }
+
+
+@router.post("/mock-tests/{assessment_id}/claim-free", status_code=status.HTTP_201_CREATED)
+def claim_free_mock_with_coupon(
+    assessment_id: int,
+    payload: CouponApplyInput,
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Unlock a paid mock test instantly with a 100% scholarship coupon."""
+    sid = int(student["id"])
+    test_row = conn.execute(
+        "SELECT * FROM assessments WHERE id = ? AND type = 'mock_test' AND is_published = 1",
+        (assessment_id,),
+    ).fetchone()
+    if not test_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mock test not found.")
+    if not student_can_access(conn, sid, test_row["target_all"], "assessment_groups", "assessment_id", assessment_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Mock test not available for your group.")
+    existing = conn.execute(
+        "SELECT status FROM mock_payments WHERE student_id = ? AND assessment_id = ? AND status = 'approved' LIMIT 1",
+        (sid, assessment_id),
+    ).fetchone()
+    if existing:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You already have unlimited access to this mock test.")
+    info = _validate_coupon_for_test(conn, payload.code, test_row)
+    if not info["is_free"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"This coupon reduces the fee to ₹{info['final_price']}. Please complete QR payment instead.",
+        )
+    now = utc_now_iso()
+    _consume_coupon_atomic(conn, info["coupon_id"])
+    utr = f"COUPON-{info['code']}-{sid}-{assessment_id}"
+    conn.execute(
+        """INSERT INTO mock_payments
+           (student_id, assessment_id, amount_inr, original_amount_inr, coupon_code, utr_number,
+            screenshot_path, status, admin_note, reviewed_at, created_at)
+           VALUES (?, ?, 0, ?, ?, ?, '', 'approved', ?, ?, ?)""",
+        (sid, assessment_id, info["original_price"], info["code"], utr, f"Auto-unlocked via coupon {info['code']}", now, now),
+    )
+    log_audit_event(conn, sid, "claim_free_coupon", "mock_test", assessment_id, info["code"])
+    conn.commit()
+    return {"status": "approved", "message": f"Unlocked! Coupon {info['code']} granted unlimited access."}
+
+
 @router.post("/mock-tests/{assessment_id}/pay", status_code=status.HTTP_201_CREATED)
 async def submit_mock_payment(
     assessment_id: int,
     utr_number: str = Form(...),
+    coupon_code: str = Form(""),
     screenshot: UploadFile = File(...),
     student: dict = Depends(require_student),
     conn: sqlite3.Connection = Depends(get_db),
@@ -262,13 +392,25 @@ async def submit_mock_payment(
             detail="This Transaction / UTR ID has already been submitted. Please verify your UTR.",
         )
 
+    orig_price = int(test_row["price_inr"])
+    final_price = orig_price
+    applied_code = ""
+    coupon_id: Optional[int] = None
+    if coupon_code.strip():
+        c_info = _validate_coupon_for_test(conn, coupon_code, test_row)
+        final_price = c_info["final_price"]
+        applied_code = c_info["code"]
+        coupon_id = c_info["coupon_id"]
+
     screenshot_path, _ = await save_upload_file(screenshot, "payments", ALLOWED_PAYMENT_IMAGE_EXTS)
     try:
+        if coupon_id is not None:
+            _consume_coupon_atomic(conn, coupon_id)
         cur = conn.execute(
             """INSERT INTO mock_payments
-               (student_id, assessment_id, amount_inr, utr_number, screenshot_path, status, created_at)
-               VALUES (?, ?, ?, ?, ?, 'pending', ?)""",
-            (sid, assessment_id, int(test_row["price_inr"]), utr, screenshot_path, utc_now_iso()),
+               (student_id, assessment_id, amount_inr, original_amount_inr, coupon_code, utr_number, screenshot_path, status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)""",
+            (sid, assessment_id, final_price, orig_price, applied_code, utr, screenshot_path, utc_now_iso()),
         )
         conn.commit()
     except Exception as exc:
@@ -310,6 +452,7 @@ def _build_attempt_payload(conn: sqlite3.Connection, attempt: dict, include_answ
             "option_c": q["option_c"],
             "option_d": q["option_d"],
             "marks": float(q["marks"]),
+            "topic": q["topic"] or "",
             "selected_option": saved.get("selected_option"),
         }
         if include_answers_key:
@@ -317,6 +460,10 @@ def _build_attempt_payload(conn: sqlite3.Connection, attempt: dict, include_answ
             item["explanation"] = q["explanation"]
             item["is_correct"] = bool(saved.get("is_correct", 0))
         questions.append(item)
+
+    if not include_answers_key and int(assessment["shuffle_questions"] or 0) == 1:
+        rng = random.Random(f"sm-shuffle-{attempt['id']}")
+        rng.shuffle(questions)
 
     now = datetime.now(timezone.utc)
     expires_at = parse_iso_utc(attempt["expires_at"])
@@ -330,6 +477,9 @@ def _build_attempt_payload(conn: sqlite3.Connection, attempt: dict, include_answ
             "type": assessment["type"],
             "time_limit_minutes": int(assessment["time_limit_minutes"]),
             "negative_marking": float(assessment["negative_marking"]),
+            "shuffle_questions": bool(assessment["shuffle_questions"] or 0),
+            "anti_cheat_enabled": bool(assessment["anti_cheat_enabled"] or 0),
+            "max_tab_switches": int(assessment["max_tab_switches"] or 3),
         },
         "remaining_seconds": remaining_seconds,
         "questions": questions,
@@ -443,6 +593,57 @@ def save_attempt_progress(
         )
     conn.commit()
     return {"status": "in_progress"}
+
+
+@router.post("/attempts/{attempt_id}/violation")
+def record_attempt_violation(
+    attempt_id: int,
+    payload: ViolationInput,
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Log an anti-cheat event (tab switch / blur / fullscreen exit) and auto-submit if limit hit."""
+    row = conn.execute(
+        """SELECT atp.*, a.anti_cheat_enabled, a.max_tab_switches
+           FROM attempts atp JOIN assessments a ON a.id = atp.assessment_id
+           WHERE atp.id = ? AND atp.student_id = ?""",
+        (attempt_id, student["id"]),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attempt not found.")
+    if row["status"] != "in_progress":
+        return {"status": row["status"], "tab_switches": int(row["tab_switches"] or 0), "auto_submitted": False}
+
+    new_count = int(row["tab_switches"] or 0) + 1
+    try:
+        events = json.loads(row["anti_cheat_log"] or "[]")
+        if not isinstance(events, list):
+            events = []
+    except Exception:
+        events = []
+    events.append({"event": payload.event[:40], "at": utc_now_iso()})
+    events = events[-25:]
+
+    conn.execute(
+        "UPDATE attempts SET tab_switches = ?, anti_cheat_log = ? WHERE id = ?",
+        (new_count, json.dumps(events), attempt_id),
+    )
+    conn.commit()
+
+    max_sw = int(row["max_tab_switches"] or 3)
+    auto_submitted = False
+    attempt_payload = None
+    if int(row["anti_cheat_enabled"] or 0) == 1 and max_sw > 0 and new_count >= max_sw:
+        finalized = finalize_attempt(conn, attempt_id, answers_map=None, timed_out=True)
+        auto_submitted = True
+        attempt_payload = _build_attempt_payload(conn, finalized, include_answers_key=True)
+
+    return {
+        "tab_switches": new_count,
+        "max_tab_switches": max_sw,
+        "auto_submitted": auto_submitted,
+        "attempt_payload": attempt_payload,
+    }
 
 
 @router.post("/attempts/{attempt_id}/submit")
@@ -598,6 +799,179 @@ def get_attempt(
     return payload
 
 
+def _compute_gamification(conn: sqlite3.Connection, student_id: int) -> dict:
+    """Compute student's daily streak, XP points, level, and unlocked badges."""
+    att_rows = conn.execute(
+        "SELECT id, assessment_id, score, correct_count, wrong_count, submitted_at FROM attempts WHERE student_id = ? AND status != 'in_progress'",
+        (student_id,),
+    ).fetchall()
+    doubt_rows = conn.execute("SELECT created_at FROM doubts WHERE student_id = ?", (student_id,)).fetchall()
+    mastered_count = int(
+        conn.execute("SELECT COUNT(*) FROM revision_bookmarks WHERE student_id = ? AND mastered = 1", (student_id,)).fetchone()[0]
+    )
+
+    tests_done = len(att_rows)
+    total_correct = sum(int(r["correct_count"] or 0) for r in att_rows)
+    total_wrong = sum(int(r["wrong_count"] or 0) for r in att_rows)
+    attempted_q = total_correct + total_wrong
+    accuracy = round((total_correct / attempted_q) * 100, 1) if attempted_q > 0 else 0.0
+    doubts_count = len(doubt_rows)
+
+    xp = (tests_done * 20) + (total_correct * 2) + (doubts_count * 10) + (mastered_count * 5)
+    level = max(1, (xp // 100) + 1)
+    xp_into_level = xp % 100
+
+    # Calculate active days (IST +05:30 friendly via simple +5.5h shift)
+    active_days = set()
+    for r in att_rows:
+        ts = (r["submitted_at"] or "").strip()
+        if ts:
+            try:
+                active_days.add((parse_iso_utc(ts) + timedelta(hours=5, minutes=30)).date())
+            except Exception:
+                pass
+    for r in doubt_rows:
+        ts = (r["created_at"] or "").strip()
+        if ts:
+            try:
+                active_days.add((parse_iso_utc(ts) + timedelta(hours=5, minutes=30)).date())
+            except Exception:
+                pass
+
+    today_ist = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date()
+    current_streak = 0
+    cursor_day = today_ist if today_ist in active_days else (today_ist - timedelta(days=1))
+    while cursor_day in active_days:
+        current_streak += 1
+        cursor_day -= timedelta(days=1)
+
+    sorted_days = sorted(active_days)
+    longest_streak = 0
+    run = 0
+    prev = None
+    for d in sorted_days:
+        if prev is not None and (d - prev).days == 1:
+            run += 1
+        else:
+            run = 1
+        longest_streak = max(longest_streak, run)
+        prev = d
+
+    # Check if student holds rank #1 on any assessment
+    is_topper = False
+    seen_aids = {int(r["assessment_id"]) for r in att_rows}
+    for aid in seen_aids:
+        top = conn.execute(
+            """SELECT student_id FROM attempts WHERE assessment_id = ? AND status != 'in_progress'
+               ORDER BY score DESC, submitted_at ASC LIMIT 1""",
+            (aid,),
+        ).fetchone()
+        if top and int(top["student_id"]) == student_id:
+            is_topper = True
+            break
+
+    badges = [
+        {"id": "first_step", "name": "First Step", "desc": "Complete 1 quiz or mock test", "unlocked": tests_done >= 1},
+        {"id": "streak_3", "name": "3-Day Streak", "desc": "Practice 3 consecutive days", "unlocked": longest_streak >= 3},
+        {"id": "streak_7", "name": "7-Day Streak", "desc": "Practice 7 consecutive days", "unlocked": longest_streak >= 7},
+        {"id": "accuracy_master", "name": "Accuracy Master", "desc": "85%+ accuracy (10+ Qs)", "unlocked": attempted_q >= 10 and accuracy >= 85.0},
+        {"id": "quiz_champ", "name": "Quiz Champion", "desc": "Complete 5+ assessments", "unlocked": tests_done >= 5},
+        {"id": "topper", "name": "Mock Test Topper", "desc": "Hold Rank #1 on a test", "unlocked": is_topper},
+        {"id": "revision_pro", "name": "Revision Pro", "desc": "Master 5+ weak questions", "unlocked": mastered_count >= 5},
+        {"id": "curious_mind", "name": "Curious Mind", "desc": "Ask 3+ doubts on Q&A desk", "unlocked": doubts_count >= 3},
+    ]
+    return {
+        "xp": xp,
+        "level": level,
+        "xp_into_level": xp_into_level,
+        "current_streak": current_streak,
+        "longest_streak": longest_streak,
+        "unlocked_count": sum(1 for b in badges if b["unlocked"]),
+        "badges": badges,
+    }
+
+
+def _compute_topic_mastery_and_plan(conn: sqlite3.Connection, student_id: int, group_ids: list[int]) -> tuple[list[dict], list[dict]]:
+    rows = conn.execute(
+        """SELECT q.topic, aa.is_correct, aa.selected_option
+           FROM attempt_answers aa
+           JOIN attempts atp ON atp.id = aa.attempt_id
+           JOIN questions q ON q.id = aa.question_id
+           WHERE atp.student_id = ? AND atp.status != 'in_progress' AND aa.selected_option IS NOT NULL""",
+        (student_id,),
+    ).fetchall()
+    buckets: dict[str, dict] = {}
+    for r in rows:
+        topic = (r["topic"] or "").strip() or "General"
+        b = buckets.setdefault(topic, {"topic": topic, "attempted": 0, "correct": 0, "wrong": 0})
+        b["attempted"] += 1
+        if r["is_correct"]:
+            b["correct"] += 1
+        else:
+            b["wrong"] += 1
+
+    mastery = []
+    for b in buckets.values():
+        acc = round((b["correct"] / b["attempted"]) * 100, 1) if b["attempted"] > 0 else 0.0
+        status_label = "strong" if acc >= 75 else ("practice" if acc >= 50 else "weak")
+        mastery.append({**b, "accuracy_pct": acc, "status": status_label})
+    mastery.sort(key=lambda x: (x["accuracy_pct"], -x["wrong"]))
+
+    # Match study materials to topics
+    m_clause, m_params = _group_filter_clause(group_ids, "material_groups", "material_id", "m")
+    mats = [
+        dict(r)
+        for r in conn.execute(
+            f"SELECT m.id, m.title, m.subject FROM materials m WHERE {m_clause} ORDER BY m.id DESC LIMIT 30",
+            m_params,
+        ).fetchall()
+    ]
+    focus_source = [m for m in mastery if m["status"] in ("weak", "practice")] or mastery
+    plan = []
+    day_actions = [
+        "Concept review + formula notes",
+        "Revise wrong answers from bank",
+        "Timed practice drill (15 min)",
+        "Post unclear steps in Doubt Desk",
+        "Re-practice bookmarked questions",
+        "Speed & accuracy review",
+        "Mini mock test & scorecard check",
+    ]
+    for day_idx in range(7):
+        if focus_source:
+            t_item = focus_source[day_idx % len(focus_source)]
+            t_name = t_item["topic"]
+            t_lower = t_name.lower()
+            matched_mat = next(
+                (m for m in mats if t_lower in (m["title"] + " " + m["subject"]).lower()),
+                None,
+            )
+            plan.append(
+                {
+                    "day": f"Day {day_idx + 1}",
+                    "topic": t_name,
+                    "accuracy_pct": t_item["accuracy_pct"],
+                    "status": t_item["status"],
+                    "action": day_actions[day_idx],
+                    "material_id": matched_mat["id"] if matched_mat else None,
+                    "material_title": matched_mat["title"] if matched_mat else "",
+                }
+            )
+        else:
+            plan.append(
+                {
+                    "day": f"Day {day_idx + 1}",
+                    "topic": "Start Diagnostic Quiz",
+                    "accuracy_pct": 0.0,
+                    "status": "practice",
+                    "action": day_actions[day_idx],
+                    "material_id": mats[0]["id"] if mats else None,
+                    "material_title": mats[0]["title"] if mats else "",
+                }
+            )
+    return mastery, plan
+
+
 @router.get("/analytics")
 def student_analytics(
     student: dict = Depends(require_student),
@@ -681,6 +1055,8 @@ def student_analytics(
         ).fetchall()
     ]
     user_lb = conn.execute("SELECT show_on_leaderboard FROM users WHERE id = ?", (sid,)).fetchone()
+    gamification = _compute_gamification(conn, sid)
+    topic_mastery, focus_plan = _compute_topic_mastery_and_plan(conn, sid, group_ids)
     return {
         "summary": {
             "tests_taken": tests_taken,
@@ -695,6 +1071,9 @@ def student_analytics(
         },
         "trend": trend,
         "assessments": lb_assessments,
+        "gamification": gamification,
+        "topic_mastery": topic_mastery,
+        "focus_plan": focus_plan,
     }
 
 

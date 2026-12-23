@@ -384,3 +384,131 @@ def test_ai_question_generator_and_student_ai_hints_with_cache_and_guards(
     _login(client, "priya@studentmission.in", "Student@123")
     assert client.post(f"/api/student/doubts/{did}/ai-hint").status_code == 403
 
+
+def test_pwa_assets_anticheat_topic_radar_coupons_and_whatsapp_data(client: TestClient) -> None:
+    # 1. PWA manifest & service worker served cleanly at root scope
+    mf = client.get("/manifest.webmanifest")
+    assert mf.status_code == 200
+    assert mf.json()["short_name"] == "SM 2.0"
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert sw.headers.get("service-worker-allowed") == "/"
+
+    # 2. Admin creates anti-cheat shuffled mock test with topic-tagged questions + coupons
+    _login(client, "admin@studentmission.in", "Admin@123")
+    mk_res = client.post(
+        "/api/admin/assessments",
+        data={
+            "title": "Scholar Mock #1",
+            "description": "Anti-cheat mock",
+            "type": "mock_test",
+            "time_limit_minutes": "20",
+            "price_inr": "100",
+            "upi_id": "sm@upi",
+            "target_all": "true",
+            "is_published": "true",
+            "shuffle_questions": "true",
+            "anti_cheat_enabled": "true",
+            "max_tab_switches": "2",
+        },
+    )
+    assert mk_res.status_code == 201, mk_res.text
+    mk_id = mk_res.json()["id"]
+
+    q_res = client.post(
+        f"/api/admin/assessments/{mk_id}/questions",
+        json={
+            "questions": [
+                {
+                    "question_text": "10% of 200 = ?",
+                    "option_a": "10", "option_b": "20", "option_c": "30", "option_d": "40",
+                    "correct_option": "B", "marks": 2, "topic": "Percentage",
+                },
+                {
+                    "question_text": "Square root of 144?",
+                    "option_a": "10", "option_b": "11", "option_c": "12", "option_d": "14",
+                    "correct_option": "C", "marks": 2, "topic": "Algebra",
+                },
+                {
+                    "question_text": "20% of 150 = ?",
+                    "option_a": "20", "option_b": "25", "option_c": "30", "option_d": "35",
+                    "correct_option": "C", "marks": 2, "topic": "Percentage",
+                },
+            ]
+        },
+    )
+    assert q_res.status_code == 201
+
+    # Coupons: NAVO50 (50% off), FREE1 (100% off, max 1 use)
+    assert client.post("/api/admin/coupons", json={"code": "NAVO50", "discount_percent": 50, "max_uses": 5}).status_code == 201
+    c_free = client.post("/api/admin/coupons", json={"code": "FREE1", "discount_percent": 100, "max_uses": 1})
+    assert c_free.status_code == 201
+    _logout(client)
+
+    # 3. Student applies 50% coupon, then claims 100% scholarship coupon for free instant unlock
+    _login(client, "student@studentmission.in", "Student@123")
+    prev = client.post(f"/api/student/mock-tests/{mk_id}/apply-coupon", json={"code": "NAVO50"})
+    assert prev.status_code == 200
+    assert prev.json()["final_price"] == 50
+    assert prev.json()["is_free"] is False
+
+    claim = client.post(f"/api/student/mock-tests/{mk_id}/claim-free", json={"code": "FREE1"})
+    assert claim.status_code == 201, claim.text
+
+    # Start attempt -> answer 1 Percentage wrong & 1 Algebra right -> hit anti-cheat auto-submit on 2nd switch
+    started = client.post(f"/api/student/assessments/{mk_id}/start").json()
+    att_id = started["attempt"]["id"]
+    assert started["assessment"]["anti_cheat_enabled"] is True
+    assert started["assessment"]["shuffle_questions"] is True
+    qs_by_topic = {q["question_text"]: q["id"] for q in started["questions"]}
+
+    client.post(
+        f"/api/student/attempts/{att_id}/save",
+        json={
+            "answers": {
+                str(qs_by_topic["10% of 200 = ?"]): "A",      # wrong Percentage
+                str(qs_by_topic["Square root of 144?"]): "C",  # right Algebra
+            }
+        },
+    )
+    v1 = client.post(f"/api/student/attempts/{att_id}/violation", json={"event": "tab_switch"})
+    assert v1.status_code == 200
+    assert v1.json()["tab_switches"] == 1
+    assert v1.json()["auto_submitted"] is False
+
+    v2 = client.post(f"/api/student/attempts/{att_id}/violation", json={"event": "tab_switch"})
+    assert v2.status_code == 200
+    assert v2.json()["tab_switches"] == 2
+    assert v2.json()["auto_submitted"] is True
+
+    # 4. Analytics includes Gamification (XP, Streak, Badges) + Topic Radar + 7-Day Focus Plan
+    an = client.get("/api/student/analytics").json()
+    assert an["gamification"]["xp"] >= 22
+    assert an["gamification"]["current_streak"] >= 1
+    assert any(b["id"] == "first_step" and b["unlocked"] for b in an["gamification"]["badges"])
+    topics = {t["topic"]: t for t in an["topic_mastery"]}
+    assert topics["Percentage"]["status"] == "weak"
+    assert topics["Algebra"]["status"] == "strong"
+    assert len(an["focus_plan"]) == 7
+    assert an["focus_plan"][0]["topic"] == "Percentage"
+    _logout(client)
+
+    # 5. FREE1 coupon max_uses=1 prevents second student from claiming it
+    _login(client, "priya@studentmission.in", "Student@123")
+    blocked_cpn = client.post(f"/api/student/mock-tests/{mk_id}/claim-free", json={"code": "FREE1"})
+    assert blocked_cpn.status_code == 400
+    _logout(client)
+
+    # 6. Admin results include phone, rank, percentile, accuracy, and tab_switches for WhatsApp report
+    _login(client, "admin@studentmission.in", "Admin@123")
+    res_list = client.get(f"/api/admin/assessments/{mk_id}/results").json()["results"]
+    assert len(res_list) == 1
+    assert res_list[0]["student_phone"]
+    assert res_list[0]["rank"] == 1
+    assert res_list[0]["tab_switches"] == 2
+
+    stus = client.get("/api/admin/students").json()["students"]
+    stu1 = next(s for s in stus if s["email"] == "student@studentmission.in")
+    assert stu1["latest_attempt"]["assessment_title"] == "Scholar Mock #1"
+
+

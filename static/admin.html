@@ -8,7 +8,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/png" href="/static/assets/logo-mark.png" />
+  <link rel="apple-touch-icon" href="/static/assets/logo-mark.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#0f172a" />
   <link rel="stylesheet" href="/static/css/styles.css" />
+  <script defer src="/static/js/pwa.js"></script>
   <script defer src="/static/js/va.js"></script>
   <script defer src="/_vercel/insights/script.js"></script>
 </head>
@@ -98,6 +102,7 @@
         <button data-tab="quizzes">Timed Quizzes</button>
         <button data-tab="mocks">Paid Mock Tests</button>
         <button data-tab="payments">Payment Approvals <span id="nav-pending-badge" class="badge badge-amber">0</span></button>
+        <button data-tab="coupons">Coupons</button>
         <button data-tab="doubts">Doubt Desk <span id="nav-doubts-badge" class="badge badge-indigo">0</span></button>
         <button data-tab="enquiries">Demo Enquiries</button>
         <button data-tab="privacy">Privacy Requests <span id="nav-privacy-badge" class="badge badge-red">0</span></button>
@@ -366,6 +371,12 @@
               <div style="display:flex;flex-wrap:wrap;gap:0.75rem;">
                 <label class="check-pill"><input id="qz-retakes" type="checkbox" checked /> Allow Retakes</label>
                 <label class="check-pill"><input id="qz-published" type="checkbox" checked /> Publish Immediately</label>
+                <label class="check-pill"><input id="qz-shuffle" type="checkbox" /> Shuffle Questions</label>
+                <label class="check-pill"><input id="qz-anticheat" type="checkbox" /> Anti-Cheat Mode</label>
+              </div>
+              <div class="field">
+                <label for="qz-max-switches">Max Tab Switches (Anti-Cheat auto-submit)</label>
+                <input id="qz-max-switches" type="number" min="1" max="20" value="3" />
               </div>
               <div class="field">
                 <label>Audience *</label>
@@ -424,7 +435,15 @@
                 <label for="mk-qr">Specific Payment QR Code Image *</label>
                 <input id="mk-qr" type="file" accept=".png,.jpg,.jpeg,.webp,.svg" />
               </div>
-              <label class="check-pill"><input id="mk-published" type="checkbox" checked /> Publish Immediately</label>
+              <div style="display:flex;flex-wrap:wrap;gap:0.75rem;">
+                <label class="check-pill"><input id="mk-published" type="checkbox" checked /> Publish Immediately</label>
+                <label class="check-pill"><input id="mk-shuffle" type="checkbox" checked /> Shuffle Questions</label>
+                <label class="check-pill"><input id="mk-anticheat" type="checkbox" checked /> Anti-Cheat Mode</label>
+              </div>
+              <div class="field">
+                <label for="mk-max-switches">Max Tab Switches (Anti-Cheat auto-submit)</label>
+                <input id="mk-max-switches" type="number" min="1" max="20" value="3" />
+              </div>
               <div class="field">
                 <label>Audience *</label>
                 <label class="check-pill" style="margin-bottom:0.5rem;">
@@ -474,6 +493,48 @@
             </thead>
             <tbody id="payments-tbody"></tbody>
           </table>
+        </div>
+      </section>
+
+      <!-- Tab: Scholarship Coupons -->
+      <section id="tab-coupons" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <h3>Create Scholarship / Discount Coupon</h3>
+            <form id="coupon-form" class="form-grid">
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="cpn-code">Coupon Code *</label>
+                  <input id="cpn-code" required minlength="3" maxlength="32" placeholder="e.g. NAVO50" style="text-transform:uppercase;" />
+                </div>
+                <div class="field">
+                  <label for="cpn-discount">Discount (%) *</label>
+                  <input id="cpn-discount" type="number" min="1" max="100" value="50" required />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="cpn-max-uses">Max Uses (0 = Unlimited)</label>
+                  <input id="cpn-max-uses" type="number" min="0" value="50" />
+                </div>
+                <div class="field">
+                  <label for="cpn-expiry">Expiry Date (Optional)</label>
+                  <input id="cpn-expiry" type="date" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="cpn-assessment">Applicable Mock Test (Optional)</label>
+                <select id="cpn-assessment">
+                  <option value="">All Paid Mock Tests</option>
+                </select>
+              </div>
+              <button type="submit" class="btn btn-amber">Create Coupon Code</button>
+            </form>
+          </div>
+          <div class="card">
+            <h3>Active &amp; Past Coupons</h3>
+            <div id="admin-coupons-list" style="display:grid;gap:0.65rem;"></div>
+          </div>
         </div>
       </section>
 
@@ -756,9 +817,15 @@
               <input id="q-marks" type="number" step="0.5" min="0.5" value="2" required />
             </div>
           </div>
-          <div class="field">
-            <label for="q-exp">Explanation (Shown after submission)</label>
-            <input id="q-exp" placeholder="Optional solution step..." />
+          <div class="form-row-2">
+            <div class="field">
+              <label for="q-topic">Topic / Chapter (For Weak-Topic Radar)</label>
+              <input id="q-topic" maxlength="80" placeholder="e.g. Percentage / Algebra / Reasoning" />
+            </div>
+            <div class="field">
+              <label for="q-exp">Explanation (Shown after submission)</label>
+              <input id="q-exp" placeholder="Optional solution step..." />
+            </div>
           </div>
           <button type="submit" class="btn btn-primary btn-sm">Add Question</button>
         </form>

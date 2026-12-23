@@ -218,6 +218,7 @@ def generate_mcqs(
                 "correct_option": corr,
                 "marks": safe_marks,
                 "explanation": exp,
+                "topic": safe_topic[:80],
             }
         )
     if not cleaned:

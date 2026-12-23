@@ -1,4 +1,5 @@
 import { apiFetch, escapeHtml, formatDate, safeHttpUrl, showToast } from "/static/js/common.js";
+import { applyTranslations, getLang, setLang } from "/static/js/i18n.js";
 import { getTurnstileToken, isTurnstileActive, renderTurnstile, resetTurnstile } from "/static/js/turnstile.js";
 
 let dashboardData = null;
@@ -11,6 +12,7 @@ let autoSaveCounter = 0;
 let currentRevFilter = "wrong";
 let latestRevisionItems = [];
 let analyticsLoaded = false;
+let antiCheatBound = false;
 
 function showAuth(show) {
   document.getElementById("auth-screen").classList.toggle("hidden", !show);
@@ -35,6 +37,62 @@ function stopTimer() {
   if (timerInterval) {
     clearInterval(timerInterval);
     timerInterval = null;
+  }
+  detachAntiCheat();
+}
+
+function _handleVisibilityChange() {
+  if (document.hidden && activeAttempt && activeAttempt.attempt.status === "in_progress" && activeAttempt.assessment.anti_cheat_enabled) {
+    reportAntiCheatViolation("tab_switch");
+  }
+}
+
+function _blockCopyEvent(e) {
+  if (activeAttempt && activeAttempt.attempt.status === "in_progress" && activeAttempt.assessment.anti_cheat_enabled) {
+    e.preventDefault();
+  }
+}
+
+function attachAntiCheat() {
+  if (antiCheatBound) return;
+  document.addEventListener("visibilitychange", _handleVisibilityChange);
+  document.getElementById("tab-runner")?.addEventListener("contextmenu", _blockCopyEvent);
+  document.getElementById("tab-runner")?.addEventListener("copy", _blockCopyEvent);
+  document.getElementById("tab-runner")?.addEventListener("paste", _blockCopyEvent);
+  document.getElementById("tab-runner")?.classList.add("exam-locked");
+  antiCheatBound = true;
+}
+
+function detachAntiCheat() {
+  if (!antiCheatBound) return;
+  document.removeEventListener("visibilitychange", _handleVisibilityChange);
+  document.getElementById("tab-runner")?.removeEventListener("contextmenu", _blockCopyEvent);
+  document.getElementById("tab-runner")?.removeEventListener("copy", _blockCopyEvent);
+  document.getElementById("tab-runner")?.removeEventListener("paste", _blockCopyEvent);
+  document.getElementById("tab-runner")?.classList.remove("exam-locked");
+  antiCheatBound = false;
+}
+
+async function reportAntiCheatViolation(eventType) {
+  if (!activeAttempt || activeAttempt.attempt.status !== "in_progress") return;
+  try {
+    const res = await apiFetch(`/api/student/attempts/${activeAttempt.attempt.id}/violation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event: eventType }),
+    });
+    const cntEl = document.getElementById("anticheat-count");
+    if (cntEl) cntEl.textContent = `Tab Switches: ${res.tab_switches} / ${res.max_tab_switches}`;
+    if (res.auto_submitted && res.attempt_payload) {
+      stopTimer();
+      showToast("Maximum tab switches reached! Exam auto-submitted.", "error");
+      openRunner(res.attempt_payload);
+      await loadDashboard(false);
+    } else {
+      showToast(`Warning: Tab switch detected (${res.tab_switches}/${res.max_tab_switches}).`, "error");
+    }
+  } catch {
+    // Ignore transient network errors
   }
 }
 
@@ -235,6 +293,12 @@ function openPayModal(assessmentId) {
   }
   document.getElementById("pay-upi-text").textContent = mock.upi_id ? `UPI ID: ${mock.upi_id}` : "Scan QR code above to pay";
   document.getElementById("pay-proof-form").reset();
+  document.getElementById("pay-proof-form").classList.remove("hidden");
+  document.getElementById("pay-qr-section").classList.remove("hidden");
+  document.getElementById("pay-claim-free-btn").classList.add("hidden");
+  document.getElementById("pay-coupon-input").value = "";
+  document.getElementById("pay-coupon-applied").value = "";
+  document.getElementById("pay-coupon-status").classList.add("hidden");
   document.getElementById("pay-assessment-id").value = assessmentId;
   document.getElementById("pay-modal").classList.add("open");
 }
@@ -293,11 +357,13 @@ function openRunner(payload) {
   }`;
 
   const timerEl = document.getElementById("runner-timer");
+  const acBar = document.getElementById("anticheat-bar");
   const scorecardBox = document.getElementById("scorecard-box");
   const paletteBox = document.getElementById("palette-box");
   const qContainer = document.getElementById("questions-container");
 
   if (isFinished) {
+    acBar?.classList.add("hidden");
     timerEl.textContent = payload.attempt.status === "timed_out" ? "Time Up" : "Submitted";
     timerEl.classList.remove("danger");
     paletteBox.classList.add("hidden");
@@ -310,6 +376,14 @@ function openRunner(payload) {
     const pctVal = att.total_marks > 0 ? Math.round((att.score / att.total_marks) * 1000) / 10 : 0;
     const durMin = payload.duration_seconds ? `${Math.floor(payload.duration_seconds / 60)}m ${payload.duration_seconds % 60}s` : "";
     const bmSet = new Set(payload.bookmarked_qids || []);
+    const waText = encodeURIComponent(
+      `Student Mission 2.0 Scorecard\n` +
+      `Student: ${payload.student_name || dashboardData?.student?.name || "Student"}\n` +
+      `Test: ${payload.assessment.title}\n` +
+      `Score: ${att.score}/${att.total_marks} (${pctVal}%)\n` +
+      (payload.rank ? `Rank: #${payload.rank}/${payload.total_participants} (Percentile: ${payload.percentile}%)\n` : "") +
+      `Correct: ${att.correct_count} | Wrong: ${att.wrong_count} | Unanswered: ${att.unanswered_count}`
+    );
     scorecardBox.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
         <div>
@@ -325,6 +399,7 @@ function openRunner(payload) {
           </p>
         </div>
         <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          <a href="https://wa.me/?text=${waText}" target="_blank" rel="noopener noreferrer" class="btn btn-sm wa-link-btn no-print">Share on WhatsApp</a>
           <button id="print-scorecard-btn" type="button" class="btn btn-outline btn-sm">Print Scorecard</button>
           ${
             payload.assessment.type === "mock_test"
@@ -408,6 +483,15 @@ function openRunner(payload) {
   // Active timed exam mode
   scorecardBox.classList.add("hidden");
   paletteBox.classList.remove("hidden");
+  if (payload.assessment.anti_cheat_enabled) {
+    acBar?.classList.remove("hidden");
+    const cntEl = document.getElementById("anticheat-count");
+    if (cntEl) cntEl.textContent = `Tab Switches: ${payload.attempt.tab_switches || 0} / ${payload.assessment.max_tab_switches || 3}`;
+    attachAntiCheat();
+  } else {
+    acBar?.classList.add("hidden");
+    detachAntiCheat();
+  }
   renderPalette();
 
   qContainer.innerHTML = payload.questions
@@ -517,6 +601,15 @@ async function loadDashboard(switchView = true) {
   if (cntRev) cntRev.textContent = dashboardData.revision_count || 0;
   const cntDbt = document.getElementById("cnt-doubts");
   if (cntDbt) cntDbt.textContent = dashboardData.open_doubts_count || 0;
+  const gam = dashboardData.gamification;
+  const streakEl = document.getElementById("student-streak-strip");
+  if (streakEl && gam) {
+    streakEl.innerHTML = `
+      <span class="badge badge-amber">Streak: ${gam.current_streak}d</span>
+      <span class="badge badge-indigo">Lv ${gam.level} &bull; ${gam.xp} XP</span>
+      <span class="badge badge-green">Badges: ${gam.unlocked_count}/${(gam.badges || []).length}</span>
+    `;
+  }
   const prefLb = document.getElementById("pref-show-leaderboard");
   if (prefLb) prefLb.checked = Boolean(s.show_on_leaderboard !== false);
 
@@ -624,6 +717,69 @@ async function loadAnalytics() {
       <div class="kpi-card"><small>Avg Time / Test</small><strong>${sm.avg_time_minutes}m</strong></div>
     `;
     renderTrendSvg(data.trend || []);
+
+    // Streaks, XP & Badges
+    const gam = data.gamification;
+    if (gam) {
+      const xpSum = document.getElementById("stu-xp-summary");
+      if (xpSum) xpSum.textContent = `Level ${gam.level} • ${gam.xp} XP • Streak ${gam.current_streak}d (Best ${gam.longest_streak}d)`;
+      const xpFill = document.getElementById("stu-xp-fill");
+      if (xpFill) xpFill.style.width = `${gam.xp_into_level || 0}%`;
+      const bGrid = document.getElementById("stu-badges-grid");
+      if (bGrid) {
+        bGrid.innerHTML = (gam.badges || [])
+          .map(
+            (b) => `<div class="achieve-badge ${b.unlocked ? "unlocked" : ""}">
+              <strong>${b.unlocked ? "★ " : ""}${escapeHtml(b.name)}</strong>
+              <span style="color:var(--muted);font-size:0.76rem;">${escapeHtml(b.desc)}</span>
+            </div>`
+          )
+          .join("");
+      }
+    }
+
+    // Topic Mastery Radar
+    const radarEl = document.getElementById("stu-topic-radar");
+    const mastery = data.topic_mastery || [];
+    if (radarEl) {
+      radarEl.innerHTML = mastery.length
+        ? mastery
+            .map(
+              (m) => `<div class="topic-row">
+                <div style="display:flex;justify-content:space-between;font-size:0.84rem;">
+                  <strong>${escapeHtml(m.topic)}</strong>
+                  <span>${m.accuracy_pct}% (${m.correct}/${m.attempted}) &bull; <em style="text-transform:capitalize;">${escapeHtml(m.status)}</em></span>
+                </div>
+                <div class="topic-bar-track"><div class="topic-bar-fill ${escapeHtml(m.status)}" style="width:${Math.max(4, m.accuracy_pct)}%;"></div></div>
+              </div>`
+            )
+            .join("")
+        : `<p style="color:var(--muted);font-size:0.88rem;">Complete quizzes with topic-tagged questions to see your mastery chart.</p>`;
+    }
+
+    // Personalized 7-Day Focus Plan
+    const planEl = document.getElementById("stu-focus-plan");
+    const plan = data.focus_plan || [];
+    if (planEl) {
+      planEl.innerHTML = plan
+        .map(
+          (p) => `<div style="border:1px solid var(--border);border-radius:8px;padding:0.55rem 0.75rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;font-size:0.84rem;">
+            <div>
+              <strong>${escapeHtml(p.day)}: ${escapeHtml(p.topic)}</strong>
+              <div style="color:var(--muted);font-size:0.78rem;">${escapeHtml(p.action)}</div>
+            </div>
+            ${
+              p.material_id
+                ? `<a href="/api/student/materials/${p.material_id}/download" class="btn btn-outline btn-sm" style="padding:0.2rem 0.55rem;font-size:0.74rem;">Notes</a>`
+                : `<button type="button" class="btn btn-outline btn-sm jump-rev-btn" style="padding:0.2rem 0.55rem;font-size:0.74rem;">Revise</button>`
+            }
+          </div>`
+        )
+        .join("");
+      planEl.querySelectorAll(".jump-rev-btn").forEach((b) => {
+        b.addEventListener("click", () => switchTab("revision"));
+      });
+    }
 
     const sel = document.getElementById("lb-assessment-select");
     const list = data.assessments || [];
@@ -1052,6 +1208,70 @@ async function init() {
     loadDashboard(true);
   });
   document.getElementById("submit-exam-btn").addEventListener("click", submitActiveAttempt);
+  document.getElementById("fullscreen-exam-btn")?.addEventListener("click", () => {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  });
+  document.getElementById("lang-toggle-btn")?.addEventListener("click", () => {
+    const next = getLang() === "hi" ? "en" : "hi";
+    setLang(next);
+  });
+  applyTranslations();
+
+  // Coupon Apply & Free Claim inside Payment Modal
+  document.getElementById("pay-apply-coupon-btn")?.addEventListener("click", async () => {
+    const aid = document.getElementById("pay-assessment-id").value;
+    const code = document.getElementById("pay-coupon-input").value.trim().toUpperCase();
+    const stEl = document.getElementById("pay-coupon-status");
+    if (!code) {
+      showToast("Enter a coupon code first.", "error");
+      return;
+    }
+    try {
+      const res = await apiFetch(`/api/student/mock-tests/${aid}/apply-coupon`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      document.getElementById("pay-coupon-applied").value = res.code;
+      document.getElementById("pay-amount").textContent = res.is_free ? "FREE (₹0)" : `₹${res.final_price} (was ₹${res.original_price})`;
+      stEl.textContent = res.message;
+      stEl.style.color = "var(--emerald)";
+      stEl.classList.remove("hidden");
+      if (res.is_free) {
+        document.getElementById("pay-qr-section").classList.add("hidden");
+        document.getElementById("pay-proof-form").classList.add("hidden");
+        document.getElementById("pay-claim-free-btn").classList.remove("hidden");
+      } else {
+        document.getElementById("pay-qr-section").classList.remove("hidden");
+        document.getElementById("pay-proof-form").classList.remove("hidden");
+        document.getElementById("pay-claim-free-btn").classList.add("hidden");
+      }
+      showToast(res.message, "success");
+    } catch (err) {
+      stEl.textContent = err.message;
+      stEl.style.color = "var(--rose)";
+      stEl.classList.remove("hidden");
+      document.getElementById("pay-coupon-applied").value = "";
+      showToast(err.message, "error");
+    }
+  });
+  document.getElementById("pay-claim-free-btn")?.addEventListener("click", async () => {
+    const aid = document.getElementById("pay-assessment-id").value;
+    const code = document.getElementById("pay-coupon-applied").value.trim();
+    if (!code) return;
+    try {
+      const res = await apiFetch(`/api/student/mock-tests/${aid}/claim-free`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      showToast(res.message, "success");
+      document.getElementById("pay-modal").classList.remove("open");
+      await loadDashboard(true);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
 
   // Analytics Leaderboard selector
   document.getElementById("lb-assessment-select")?.addEventListener("change", (e) => loadLeaderboard(e.target.value));
@@ -1141,6 +1361,7 @@ async function init() {
     }
     const fd = new FormData();
     fd.append("utr_number", utr);
+    fd.append("coupon_code", document.getElementById("pay-coupon-applied")?.value || "");
     fd.append("screenshot", fileInput.files[0]);
     try {
       const res = await apiFetch(`/api/student/mock-tests/${assessmentId}/pay`, {

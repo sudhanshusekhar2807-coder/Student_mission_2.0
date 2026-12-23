@@ -81,6 +81,18 @@ class PrivacyRequestReviewInput(BaseModel):
     admin_note: str = Field(default="", max_length=800)
 
 
+class CouponCreateInput(BaseModel):
+    code: str = Field(..., min_length=3, max_length=32)
+    discount_percent: int = Field(..., ge=1, le=100)
+    max_uses: int = Field(default=0, ge=0, le=100000)
+    expires_at: str = Field(default="", max_length=40)
+    assessment_id: Optional[int] = None
+
+
+class CouponToggleInput(BaseModel):
+    is_active: bool
+
+
 class QuestionInput(BaseModel):
     question_text: str = Field(..., min_length=2, max_length=2000)
     option_a: str = Field(..., min_length=1, max_length=500)
@@ -90,6 +102,7 @@ class QuestionInput(BaseModel):
     correct_option: str = Field(..., pattern="^[AaBbCcDd]$")
     marks: float = Field(default=1.0, gt=0)
     explanation: str = Field(default="", max_length=1000)
+    topic: str = Field(default="", max_length=80)
 
 
 class BulkQuestionsInput(BaseModel):
@@ -408,15 +421,29 @@ def delete_group(
 
 @router.get("/students")
 def list_students(conn: sqlite3.Connection = Depends(get_db)) -> dict:
-    """List all registered students and their assigned groups."""
+    """List all registered students, assigned groups, and latest attempt summary for WhatsApp reports."""
     rows = conn.execute(
         "SELECT id, name, email, phone, is_active, created_at FROM users WHERE role = 'student' ORDER BY id DESC"
     ).fetchall()
     group_map = _fetch_group_map(conn, "student_groups", "student_id")
+    att_rows = conn.execute(
+        """SELECT atp.student_id, atp.score, atp.total_marks, atp.correct_count, atp.wrong_count,
+                  atp.submitted_at, a.title AS assessment_title
+           FROM attempts atp JOIN assessments a ON a.id = atp.assessment_id
+           WHERE atp.status != 'in_progress'
+           ORDER BY atp.submitted_at DESC, atp.id DESC"""
+    ).fetchall()
+    latest_by_stu: dict[int, dict] = {}
+    for ar in att_rows:
+        sid = int(ar["student_id"])
+        if sid not in latest_by_stu:
+            latest_by_stu[sid] = dict(ar)
     students = []
     for r in rows:
         item = dict(r)
-        item["groups"] = group_map.get(int(r["id"]), [])
+        sid = int(r["id"])
+        item["groups"] = group_map.get(sid, [])
+        item["latest_attempt"] = latest_by_stu.get(sid)
         students.append(item)
     return {"students": students}
 
@@ -628,8 +655,8 @@ def _insert_questions(conn: sqlite3.Connection, assessment_id: int, questions: l
     for q in questions:
         conn.execute(
             """INSERT INTO questions
-               (assessment_id, question_text, option_a, option_b, option_c, option_d, correct_option, marks, explanation, sort_order)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               (assessment_id, question_text, option_a, option_b, option_c, option_d, correct_option, marks, explanation, topic, sort_order)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 assessment_id,
                 q.question_text.strip(),
@@ -640,6 +667,7 @@ def _insert_questions(conn: sqlite3.Connection, assessment_id: int, questions: l
                 q.correct_option.upper(),
                 float(q.marks),
                 q.explanation.strip(),
+                q.topic.strip()[:80],
                 next_order,
             ),
         )
@@ -718,6 +746,9 @@ async def create_assessment(
     group_ids: str = Form(""),
     is_published: bool = Form(True),
     notify_email: bool = Form(False),
+    shuffle_questions: bool = Form(False),
+    anti_cheat_enabled: bool = Form(False),
+    max_tab_switches: int = Form(3),
     questions_json: str = Form(""),
     qr_image: Optional[UploadFile] = File(default=None),
     admin: dict = Depends(require_admin),
@@ -774,11 +805,13 @@ async def create_assessment(
             detail="Upload a Payment QR image (or specify a UPI ID) for a paid mock test.",
         )
 
+    safe_max_switches = max(0, min(int(max_tab_switches), 20))
     cur = conn.execute(
         """INSERT INTO assessments
            (title, description, type, time_limit_minutes, negative_marking, allow_retakes,
-            price_inr, qr_image_path, upi_id, target_all, is_published, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            price_inr, qr_image_path, upi_id, target_all, is_published,
+            shuffle_questions, anti_cheat_enabled, max_tab_switches, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             title.strip(),
             description.strip(),
@@ -791,6 +824,9 @@ async def create_assessment(
             upi_id.strip(),
             1 if target_all else 0,
             1 if is_published else 0,
+            1 if shuffle_questions else 0,
+            1 if anti_cheat_enabled else 0,
+            safe_max_switches,
             admin["id"],
             utc_now_iso(),
         ),
@@ -829,6 +865,9 @@ async def update_assessment(
     time_limit_minutes: Optional[int] = Form(default=None),
     price_inr: Optional[int] = Form(default=None),
     upi_id: Optional[str] = Form(default=None),
+    shuffle_questions: Optional[bool] = Form(default=None),
+    anti_cheat_enabled: Optional[bool] = Form(default=None),
+    max_tab_switches: Optional[int] = Form(default=None),
     qr_image: Optional[UploadFile] = File(default=None),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
@@ -855,6 +894,15 @@ async def update_assessment(
     if upi_id is not None:
         updates.append("upi_id = ?")
         params.append(upi_id.strip())
+    if shuffle_questions is not None:
+        updates.append("shuffle_questions = ?")
+        params.append(1 if shuffle_questions else 0)
+    if anti_cheat_enabled is not None:
+        updates.append("anti_cheat_enabled = ?")
+        params.append(1 if anti_cheat_enabled else 0)
+    if max_tab_switches is not None:
+        updates.append("max_tab_switches = ?")
+        params.append(max(0, min(int(max_tab_switches), 20)))
     if qr_image and qr_image.filename:
         qr_path, _ = await save_upload_file(qr_image, "qrs", ALLOWED_IMAGE_EXTS)
         updates.append("qr_image_path = ?")
@@ -979,6 +1027,7 @@ async def import_questions_csv(
                     correct_option=(row.get("correct_option") or "").strip(),
                     marks=float((row.get("marks") or "").strip() or 1.0),
                     explanation=(row.get("explanation") or "").strip(),
+                    topic=(row.get("topic") or "").strip(),
                 )
             )
         except Exception as exc:
@@ -1014,16 +1063,28 @@ def preview_assessment_qr(assessment_id: int, conn: sqlite3.Connection = Depends
 
 @router.get("/assessments/{assessment_id}/results")
 def assessment_results(assessment_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
-    """View student attempt leaderboard for an assessment."""
+    """View student attempt leaderboard with phone, rank, percentile, accuracy, and tab-switch flags."""
+    a_row = conn.execute("SELECT title FROM assessments WHERE id = ?", (assessment_id,)).fetchone()
     rows = conn.execute(
-        """SELECT atp.*, u.name AS student_name, u.email AS student_email
+        """SELECT atp.*, u.name AS student_name, u.email AS student_email, u.phone AS student_phone
            FROM attempts atp
            JOIN users u ON u.id = atp.student_id
            WHERE atp.assessment_id = ? AND atp.status != 'in_progress'
            ORDER BY atp.score DESC, atp.submitted_at ASC""",
         (assessment_id,),
     ).fetchall()
-    return {"results": [dict(r) for r in rows]}
+    total = len(rows)
+    out = []
+    for idx, r in enumerate(rows, start=1):
+        d = dict(r)
+        attempted_q = int(d.get("correct_count") or 0) + int(d.get("wrong_count") or 0)
+        d["rank"] = idx
+        d["total_participants"] = total
+        d["percentile"] = 100.0 if total <= 1 else round(((total - idx) / (total - 1)) * 100, 1)
+        d["accuracy_pct"] = round((int(d.get("correct_count") or 0) / attempted_q) * 100, 1) if attempted_q > 0 else 0.0
+        d["assessment_title"] = a_row["title"] if a_row else ""
+        out.append(d)
+    return {"results": out, "assessment_title": a_row["title"] if a_row else ""}
 
 
 @router.get("/payments")
@@ -1466,6 +1527,79 @@ def review_privacy_request(
     )
     conn.commit()
     return {"message": "Privacy request updated."}
+
+
+@router.get("/coupons")
+def list_coupons(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """List scholarship/discount coupon codes for paid mock tests."""
+    rows = conn.execute(
+        """SELECT c.*, a.title AS assessment_title
+           FROM coupons c LEFT JOIN assessments a ON a.id = c.assessment_id
+           ORDER BY c.id DESC"""
+    ).fetchall()
+    return {"coupons": [dict(r) for r in rows]}
+
+
+@router.post("/coupons", status_code=status.HTTP_201_CREATED)
+def create_coupon(
+    payload: CouponCreateInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Create a scholarship/discount coupon code."""
+    code = re.sub(r"[^A-Z0-9_-]", "", payload.code.strip().upper())
+    if len(code) < 3:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Coupon code must contain at least 3 letters/digits (A-Z, 0-9, -, _).",
+        )
+    if conn.execute("SELECT id FROM coupons WHERE UPPER(code) = ?", (code,)).fetchone():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Coupon code already exists.")
+    if payload.assessment_id is not None:
+        exists = conn.execute(
+            "SELECT id FROM assessments WHERE id = ? AND type = 'mock_test'", (payload.assessment_id,)
+        ).fetchone()
+        if not exists:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected mock test does not exist.")
+    cur = conn.execute(
+        """INSERT INTO coupons (code, discount_percent, max_uses, used_count, expires_at, assessment_id, is_active, created_at)
+           VALUES (?, ?, ?, 0, ?, ?, 1, ?)""",
+        (code, payload.discount_percent, payload.max_uses, payload.expires_at.strip(), payload.assessment_id, utc_now_iso()),
+    )
+    log_audit_event(conn, admin["id"], "create_coupon", "coupon", cur.lastrowid, f"{code} ({payload.discount_percent}%)")
+    conn.commit()
+    return {"id": cur.lastrowid, "code": code, "message": f"Coupon {code} created!"}
+
+
+@router.patch("/coupons/{coupon_id}")
+def toggle_coupon(
+    coupon_id: int,
+    payload: CouponToggleInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    cur = conn.execute("UPDATE coupons SET is_active = ? WHERE id = ?", (1 if payload.is_active else 0, coupon_id))
+    if cur.rowcount == 0:
+        conn.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coupon not found.")
+    log_audit_event(conn, admin["id"], "toggle_coupon", "coupon", coupon_id, f"active={payload.is_active}")
+    conn.commit()
+    return {"message": "Coupon updated."}
+
+
+@router.delete("/coupons/{coupon_id}")
+def delete_coupon(
+    coupon_id: int,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    cur = conn.execute("DELETE FROM coupons WHERE id = ?", (coupon_id,))
+    if cur.rowcount == 0:
+        conn.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coupon not found.")
+    log_audit_event(conn, admin["id"], "delete_coupon", "coupon", coupon_id)
+    conn.commit()
+    return {"message": "Coupon deleted."}
 
 
 @router.get("/audit-logs")

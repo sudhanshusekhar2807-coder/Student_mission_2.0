@@ -9,7 +9,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/png" href="/static/assets/logo-mark.png" />
+  <link rel="apple-touch-icon" href="/static/assets/logo-mark.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#0f172a" />
   <link rel="stylesheet" href="/static/css/styles.css" />
+  <script defer src="/static/js/pwa.js"></script>
   <script defer src="/static/js/va.js"></script>
   <script defer src="/_vercel/insights/script.js"></script>
 </head>
@@ -21,7 +25,8 @@
         <span class="ticker-badge">Admission Open</span>
         <span id="announcement-text">New Foundation (6th–10th), Navodaya/Sainik &amp; Competitive Target Batches — Book your Free Demo Class!</span>
       </div>
-      <div>
+      <div class="ticker-bar-actions" style="display:flex;gap:0.75rem;align-items:center;">
+        <button type="button" class="btn btn-amber btn-sm pwa-install-btn hidden" style="padding:0.25rem 0.6rem;font-size:0.76rem;">Install App</button>
         <a href="/student" style="color:#fbbf24;font-weight:700;">Student Portal &rarr;</a>
       </div>
     </div>

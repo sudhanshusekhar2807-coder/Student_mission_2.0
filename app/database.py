@@ -34,6 +34,7 @@ _TABLES_WITH_ID = {
     "doubts",
     "doubt_replies",
     "privacy_requests",
+    "coupons",
 }
 
 
@@ -294,6 +295,9 @@ CREATE TABLE IF NOT EXISTS assessments (
     upi_id TEXT NOT NULL DEFAULT '',
     target_all INTEGER NOT NULL DEFAULT 1,
     is_published INTEGER NOT NULL DEFAULT 1,
+    shuffle_questions INTEGER NOT NULL DEFAULT 0,
+    anti_cheat_enabled INTEGER NOT NULL DEFAULT 0,
+    max_tab_switches INTEGER NOT NULL DEFAULT 3,
     created_by INTEGER,
     created_at TEXT NOT NULL,
     FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
@@ -318,6 +322,7 @@ CREATE TABLE IF NOT EXISTS questions (
     correct_option TEXT NOT NULL CHECK(correct_option IN ('A', 'B', 'C', 'D')),
     marks REAL NOT NULL DEFAULT 1.0,
     explanation TEXT NOT NULL DEFAULT '',
+    topic TEXT NOT NULL DEFAULT '',
     ai_hint TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE CASCADE
@@ -328,6 +333,8 @@ CREATE TABLE IF NOT EXISTS mock_payments (
     student_id INTEGER NOT NULL,
     assessment_id INTEGER NOT NULL,
     amount_inr INTEGER NOT NULL,
+    original_amount_inr INTEGER NOT NULL DEFAULT 0,
+    coupon_code TEXT NOT NULL DEFAULT '',
     utr_number TEXT NOT NULL,
     screenshot_path TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
@@ -352,6 +359,8 @@ CREATE TABLE IF NOT EXISTS attempts (
     correct_count INTEGER NOT NULL DEFAULT 0,
     wrong_count INTEGER NOT NULL DEFAULT 0,
     unanswered_count INTEGER NOT NULL DEFAULT 0,
+    tab_switches INTEGER NOT NULL DEFAULT 0,
+    anti_cheat_log TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'in_progress' CHECK(status IN ('in_progress', 'submitted', 'timed_out')),
     FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE CASCADE
@@ -509,6 +518,19 @@ CREATE TABLE IF NOT EXISTS privacy_requests (
     FOREIGN KEY (resolved_by) REFERENCES users(id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS coupons (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    discount_percent INTEGER NOT NULL CHECK(discount_percent >= 1 AND discount_percent <= 100),
+    max_uses INTEGER NOT NULL DEFAULT 0,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL DEFAULT '',
+    assessment_id INTEGER,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE SET NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_rate_limits_key_time ON rate_limits (key, created_at);
 CREATE INDEX IF NOT EXISTS idx_otp_codes_lookup ON otp_codes (LOWER(email), purpose, consumed);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (id);
@@ -573,7 +595,15 @@ def init_db() -> None:
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS admin_note TEXT NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS updated_at TEXT NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE questions ADD COLUMN IF NOT EXISTS ai_hint TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE questions ADD COLUMN IF NOT EXISTS topic TEXT NOT NULL DEFAULT ''")
             conn.execute("ALTER TABLE doubts ADD COLUMN IF NOT EXISTS ai_hint TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE assessments ADD COLUMN IF NOT EXISTS shuffle_questions INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE assessments ADD COLUMN IF NOT EXISTS anti_cheat_enabled INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE assessments ADD COLUMN IF NOT EXISTS max_tab_switches INTEGER NOT NULL DEFAULT 3")
+            conn.execute("ALTER TABLE attempts ADD COLUMN IF NOT EXISTS tab_switches INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE attempts ADD COLUMN IF NOT EXISTS anti_cheat_log TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE mock_payments ADD COLUMN IF NOT EXISTS original_amount_inr INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE mock_payments ADD COLUMN IF NOT EXISTS coupon_code TEXT NOT NULL DEFAULT ''")
         else:
             conn.executescript(SQLITE_SCHEMA_SQL)
             user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
@@ -602,6 +632,25 @@ def init_db() -> None:
             dbt_cols = {r[1] for r in conn.execute("PRAGMA table_info(doubts)").fetchall()}
             if "ai_hint" not in dbt_cols:
                 conn.execute("ALTER TABLE doubts ADD COLUMN ai_hint TEXT NOT NULL DEFAULT ''")
+            if "topic" not in q_cols:
+                conn.execute("ALTER TABLE questions ADD COLUMN topic TEXT NOT NULL DEFAULT ''")
+            as_cols = {r[1] for r in conn.execute("PRAGMA table_info(assessments)").fetchall()}
+            if "shuffle_questions" not in as_cols:
+                conn.execute("ALTER TABLE assessments ADD COLUMN shuffle_questions INTEGER NOT NULL DEFAULT 0")
+            if "anti_cheat_enabled" not in as_cols:
+                conn.execute("ALTER TABLE assessments ADD COLUMN anti_cheat_enabled INTEGER NOT NULL DEFAULT 0")
+            if "max_tab_switches" not in as_cols:
+                conn.execute("ALTER TABLE assessments ADD COLUMN max_tab_switches INTEGER NOT NULL DEFAULT 3")
+            att_cols = {r[1] for r in conn.execute("PRAGMA table_info(attempts)").fetchall()}
+            if "tab_switches" not in att_cols:
+                conn.execute("ALTER TABLE attempts ADD COLUMN tab_switches INTEGER NOT NULL DEFAULT 0")
+            if "anti_cheat_log" not in att_cols:
+                conn.execute("ALTER TABLE attempts ADD COLUMN anti_cheat_log TEXT NOT NULL DEFAULT ''")
+            mp_cols = {r[1] for r in conn.execute("PRAGMA table_info(mock_payments)").fetchall()}
+            if "original_amount_inr" not in mp_cols:
+                conn.execute("ALTER TABLE mock_payments ADD COLUMN original_amount_inr INTEGER NOT NULL DEFAULT 0")
+            if "coupon_code" not in mp_cols:
+                conn.execute("ALTER TABLE mock_payments ADD COLUMN coupon_code TEXT NOT NULL DEFAULT ''")
 
         now = utc_now_iso()
 
