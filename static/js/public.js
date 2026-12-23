@@ -115,9 +115,9 @@ function renderTeacherBio(t) {
 
   const achievements = Array.isArray(t.achievements) ? t.achievements : [];
   box.innerHTML = `
-    <div style="display:flex;flex-wrap:wrap;gap:1.75rem;align-items:flex-start;">
+    <div class="teacher-bio-wrap" style="display:flex;flex-wrap:wrap;gap:1.5rem;align-items:flex-start;">
       ${avatarHtml}
-      <div style="flex:1;min-width:250px;display:grid;gap:0.75rem;">
+      <div style="flex:1 1 240px;min-width:0;display:grid;gap:0.75rem;">
         <div>
           <span class="badge badge-amber">${escapeHtml(t.title)}</span>
           <h3 style="font-size:1.65rem;margin-top:0.35rem;">${escapeHtml(t.name)}</h3>
@@ -130,7 +130,7 @@ function renderTeacherBio(t) {
           achievements.length
             ? `<div>
                  <strong style="font-size:0.86rem;text-transform:uppercase;color:var(--navy);letter-spacing:0.03em;">Key Achievements</strong>
-                 <ul class="check-list" style="margin-top:0.45rem;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0.5rem 1.25rem;">
+                 <ul class="check-list" style="margin-top:0.45rem;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:0.5rem 1.25rem;">
                    ${achievements.map((a) => `<li>${escapeHtml(a)}</li>`).join("")}
                  </ul>
                </div>`
@@ -187,10 +187,13 @@ function renderTrackRecords(records) {
 }
 
 async function init() {
-  // Mobile nav toggle
+  // Mobile nav toggle (close automatically after tapping any nav link)
   const toggleBtn = document.getElementById("mobile-toggle");
   const navLinks = document.getElementById("nav-links");
   toggleBtn?.addEventListener("click", () => navLinks?.classList.toggle("open"));
+  navLinks?.querySelectorAll("a").forEach((link) => {
+    link.addEventListener("click", () => navLinks.classList.remove("open"));
+  });
 
   // FAQ accordion
   document.querySelectorAll(".faq-q").forEach((btn) => {
