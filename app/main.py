@@ -110,7 +110,7 @@ def health_check() -> JSONResponse:
 
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon() -> FileResponse:
-    return FileResponse(STATIC_DIR / "assets" / "logo.svg", media_type="image/svg+xml")
+    return FileResponse(STATIC_DIR / "assets" / "logo-mark.png", media_type="image/png")
 
 
 @app.get("/")

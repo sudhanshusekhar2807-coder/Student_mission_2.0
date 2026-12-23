@@ -107,8 +107,23 @@ button, input, select, textarea {
   color: var(--navy);
 }
 .brand img {
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.brand img.brand-full-logo {
+  width: auto;
+  height: 46px;
+  max-width: 240px;
+  border-radius: 4px;
+}
+.portal-sidebar .brand img {
+  background: #ffffff;
+  padding: 3px;
+  border-radius: 10px;
+  width: 42px;
+  height: 42px;
 }
 .brand span small {
   display: block;
