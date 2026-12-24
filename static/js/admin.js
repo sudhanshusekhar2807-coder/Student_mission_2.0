@@ -1,5 +1,5 @@
 import { apiFetch, escapeHtml, formatDate, safeHttpUrl, showToast } from "/static/js/common.js";
-import { downloadCanvasPng, renderCertificateCanvas, renderSingleTopperPoster, renderTop3PodiumPoster } from "/static/js/poster.js";
+import { downloadCanvasPng, renderCertificateCanvas, renderFeeReceiptCanvas, renderSingleTopperPoster, renderTop3PodiumPoster } from "/static/js/poster.js";
 import { getTurnstileToken, isTurnstileActive, renderTurnstile, resetTurnstile } from "/static/js/turnstile.js";
 
 let allGroups = [];
@@ -9,6 +9,7 @@ let aiPreviewQuestions = [];
 let aiEnabledFlag = false;
 let currentPosterFilename = "student-mission-poster.png";
 let currentPosterCaption = "";
+let currentFeeFilter = "";
 
 function showAuth(show) {
   document.getElementById("auth-screen").classList.toggle("hidden", !show);
@@ -33,6 +34,8 @@ function switchTab(tab) {
     quizzes: "Timed Quizzes Builder",
     mocks: "Paid Mock Tests & QR Setup",
     payments: "Payment Approvals Queue",
+    fees: "Student Tuition Fee Ledger & Receipts",
+    qotd: "Daily Question of the Day & AI Flashcards",
     coupons: "Scholarship & Discount Coupons",
     scholarship: "Scholarship Test Page & Certificates",
     doubts: "Student Doubt Desk",
@@ -1203,6 +1206,170 @@ async function loadAdminScholarshipAndCerts() {
   });
 }
 
+async function loadAdminFeesAndDropdowns() {
+  const [fData, sData] = await Promise.all([
+    apiFetch(currentFeeFilter ? `/api/admin/fees?status_filter=${encodeURIComponent(currentFeeFilter)}` : "/api/admin/fees"),
+    apiFetch("/api/admin/students"),
+  ]);
+  const stuSel = document.getElementById("fee-student");
+  if (stuSel) {
+    const prev = stuSel.value;
+    stuSel.innerHTML = `<option value="">— Select Student —</option>` +
+      (sData.students || []).map((s) => `<option value="${s.id}">${escapeHtml(s.name)} (${escapeHtml(s.phone)})</option>`).join("");
+    if (prev) stuSel.value = prev;
+  }
+  const grpSel = document.getElementById("fee-group");
+  if (grpSel) {
+    const prev = grpSel.value;
+    grpSel.innerHTML = `<option value="">— Select Batch —</option>` +
+      allGroups.map((g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join("");
+    if (prev) grpSel.value = prev;
+  }
+  const sm = fData.summary || {};
+  const kpi = document.getElementById("adm-fees-kpi");
+  if (kpi) {
+    kpi.innerHTML = `
+      <div class="kpi-card"><small>Total Billed</small><strong>₹${sm.total_due || 0}</strong></div>
+      <div class="kpi-card"><small>Collected</small><strong style="color:var(--emerald);">₹${sm.total_collected || 0}</strong></div>
+      <div class="kpi-card"><small>Pending</small><strong style="color:var(--rose);">₹${sm.total_pending || 0}</strong></div>
+      <div class="kpi-card"><small>Due / Partial / Paid</small><strong>${sm.due_count || 0} / ${sm.partial_count || 0} / ${sm.paid_count || 0}</strong></div>
+    `;
+  }
+  const tbody = document.getElementById("adm-fees-tbody");
+  if (!tbody) return;
+  const fees = fData.fees || [];
+  tbody.innerHTML = fees.length
+    ? fees
+        .map((f) => {
+          const cls = f.status === "paid" ? "badge-green" : f.status === "partial" ? "badge-amber" : "badge-red";
+          const digits = String(f.student_phone || "").replace(/\D/g, "");
+          const waDigits = digits.length === 10 ? `91${digits}` : digits;
+          const waText = encodeURIComponent(
+            f.status === "paid"
+              ? `Hello! Thank you for paying ₹${f.amount_paid} for ${f.title} (${f.month_label}). Receipt No: ${f.receipt_no}. — Student Mission 2.0`
+              : `Gentle Reminder from Student Mission 2.0:\nFee for ${f.student_name} — ${f.title} (${f.month_label})\nPending Balance: ₹${f.balance} (Total ₹${f.amount_due}, Paid ₹${f.amount_paid}).\nPlease pay at your earliest convenience. Thank you!`
+          );
+          return `<tr>
+            <td><strong>${escapeHtml(f.receipt_no)}</strong><br/><small>${escapeHtml(f.student_name)} (${escapeHtml(f.student_phone)})</small></td>
+            <td>${escapeHtml(f.month_label)}<br/><small>${escapeHtml(f.title)}</small></td>
+            <td>Due: ₹${f.amount_due} | Paid: ₹${f.amount_paid}<br/><strong style="color:${f.balance > 0 ? "var(--rose)" : "var(--emerald)"};">Bal: ₹${f.balance}</strong></td>
+            <td><span class="badge ${cls}">${escapeHtml(f.status)}</span></td>
+            <td>
+              <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                ${f.status !== "paid" ? `<button type="button" class="btn btn-success btn-sm fee-pay-btn" data-id="${f.id}" data-due="${f.amount_due}">Mark Paid</button>` : ""}
+                <button type="button" class="btn btn-primary btn-sm fee-rcpt-btn" data-id="${f.id}">Receipt</button>
+                ${waDigits ? `<a href="https://wa.me/${waDigits}?text=${waText}" target="_blank" rel="noopener noreferrer" class="btn btn-sm wa-link-btn">WhatsApp</a>` : ""}
+                <button type="button" class="btn btn-outline btn-sm fee-email-btn" data-id="${f.id}">Email</button>
+                <button type="button" class="btn btn-danger btn-sm fee-del-btn" data-id="${f.id}">Delete</button>
+              </div>
+            </td>
+          </tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="5" style="color:var(--muted);">No fee records found.</td></tr>`;
+
+  tbody.querySelectorAll(".fee-pay-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const due = Number(b.getAttribute("data-due"));
+      const raw = window.prompt(`Enter total amount paid (max ₹${due}):`, String(due));
+      if (raw === null) return;
+      const mode = window.prompt("Payment mode (Cash / UPI / Bank Transfer):", "Cash") || "Cash";
+      try {
+        const res = await apiFetch(`/api/admin/fees/${b.getAttribute("data-id")}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ amount_paid: Math.max(0, Number(raw) || 0), payment_mode: mode }),
+        });
+        showToast(res.message, "success");
+        await loadAdminFeesAndDropdowns();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+  tbody.querySelectorAll(".fee-rcpt-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const fee = fees.find((x) => x.id === Number(b.getAttribute("data-id")));
+      if (!fee) return;
+      currentPosterFilename = `${fee.receipt_no}.png`;
+      currentPosterCaption = `Tuition Fee Receipt ${fee.receipt_no} for ${fee.student_name} (${fee.month_label}) — Paid ₹${fee.amount_paid}/₹${fee.amount_due}.`;
+      document.getElementById("poster-modal-title").textContent = `Receipt: ${fee.receipt_no}`;
+      await renderFeeReceiptCanvas(document.getElementById("poster-canvas"), fee);
+      document.getElementById("poster-modal").classList.add("open");
+    });
+  });
+  tbody.querySelectorAll(".fee-email-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        const res = await apiFetch(`/api/admin/fees/${b.getAttribute("data-id")}/remind`, { method: "POST" });
+        showToast(res.message, res.sent ? "success" : "error");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+  tbody.querySelectorAll(".fee-del-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        await apiFetch(`/api/admin/fees/${b.getAttribute("data-id")}`, { method: "DELETE" });
+        showToast("Fee record deleted.", "success");
+        await loadAdminFeesAndDropdowns();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+}
+
+async function loadAdminQotdAndFlashcards() {
+  const qRes = await apiFetch("/api/admin/qotd");
+  const qList = document.getElementById("adm-qotd-list");
+  if (qList) {
+    const items = qRes.items || [];
+    qList.innerHTML = items.length
+      ? items
+          .map(
+            (q) => `<div style="border:1px solid var(--border);border-radius:8px;padding:0.65rem;font-size:0.84rem;display:grid;gap:0.25rem;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
+                <span class="badge badge-amber">${escapeHtml(q.q_date)}</span>
+                <button type="button" class="btn btn-danger btn-sm del-qotd-btn" data-id="${q.id}" style="padding:0.15rem 0.5rem;">&times;</button>
+              </div>
+              <strong>${escapeHtml(q.question_text)}</strong>
+              <small style="color:var(--muted);">Ans: ${escapeHtml(q.correct_option)} &bull; ${q.correct_answers}/${q.total_answers} correct</small>
+            </div>`
+          )
+          .join("")
+      : `<p style="color:var(--muted);font-size:0.84rem;">No scheduled QOTDs yet (portal auto-rotates published quiz questions daily).</p>`;
+    qList.querySelectorAll(".del-qotd-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await apiFetch(`/api/admin/qotd/${b.getAttribute("data-id")}`, { method: "DELETE" });
+        await loadAdminQotdAndFlashcards();
+      });
+    });
+  }
+  const fRes = await apiFetch("/api/admin/flashcards");
+  const fList = document.getElementById("adm-flash-list");
+  if (fList) {
+    const decks = fRes.decks || [];
+    fList.innerHTML = decks.length
+      ? decks
+          .map(
+            (d) => `<div style="border:1px solid var(--border);border-radius:8px;padding:0.65rem;font-size:0.84rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+              <div><strong>${escapeHtml(d.title)}</strong><br/><small style="color:var(--muted);">${escapeHtml(d.subject)} &bull; ${(d.cards || []).length} cards</small></div>
+              <button type="button" class="btn btn-danger btn-sm del-af-btn" data-id="${d.id}">Delete</button>
+            </div>`
+          )
+          .join("")
+      : `<p style="color:var(--muted);font-size:0.84rem;">No curated decks published yet.</p>`;
+    fList.querySelectorAll(".del-af-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await apiFetch(`/api/admin/flashcards/${b.getAttribute("data-id")}`, { method: "DELETE" });
+        await loadAdminQotdAndFlashcards();
+      });
+    });
+  }
+}
+
 async function refreshAll() {
   await Promise.all([
     loadOverview(),
@@ -1213,6 +1380,8 @@ async function refreshAll() {
     loadMaterials(),
     loadAssessments(),
     loadPayments(),
+    loadAdminFeesAndDropdowns(),
+    loadAdminQotdAndFlashcards(),
     loadCoupons(),
     loadAdminScholarshipAndCerts(),
     loadAdminDoubts(),
@@ -1291,6 +1460,92 @@ async function init() {
   });
 
   document.getElementById("enq-status-filter")?.addEventListener("change", loadEnquiries);
+
+  document.querySelectorAll(".fee-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".fee-filter-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      currentFeeFilter = btn.getAttribute("data-status") || "";
+      loadAdminFeesAndDropdowns();
+    });
+  });
+  document.getElementById("adm-fee-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const sidVal = document.getElementById("fee-student").value;
+    const gidVal = document.getElementById("fee-group").value;
+    try {
+      const res = await apiFetch("/api/admin/fees", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          student_id: sidVal ? Number(sidVal) : null,
+          group_id: !sidVal && gidVal ? Number(gidVal) : null,
+          month_label: document.getElementById("fee-month").value.trim(),
+          title: document.getElementById("fee-title").value.trim() || "Monthly Tuition Fee",
+          amount_due: Number(document.getElementById("fee-due").value || 0),
+          amount_paid: Number(document.getElementById("fee-paid").value || 0),
+          due_date: document.getElementById("fee-due-date").value || "",
+          payment_mode: document.getElementById("fee-mode").value || "",
+        }),
+      });
+      e.target.reset();
+      showToast(res.message, "success");
+      await loadAdminFeesAndDropdowns();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+  const qDateEl = document.getElementById("qotd-date");
+  if (qDateEl && !qDateEl.value) qDateEl.value = new Date().toISOString().slice(0, 10);
+  document.getElementById("qotd-ai-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("qotd-ai-btn");
+    btn.disabled = true;
+    btn.textContent = "Generating...";
+    try {
+      const res = await apiFetch("/api/admin/qotd/ai-generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          q_date: document.getElementById("qotd-date").value,
+          topic: document.getElementById("qotd-topic").value.trim(),
+          bonus_xp: Number(document.getElementById("qotd-xp").value || 15),
+        }),
+      });
+      showToast(res.message, "success");
+      await loadAdminQotdAndFlashcards();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Generate & Schedule with Gemini";
+    }
+  });
+  document.getElementById("adm-flash-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("af-gen-btn");
+    btn.disabled = true;
+    btn.textContent = "Generating...";
+    try {
+      const res = await apiFetch("/api/admin/flashcards/ai-generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chapter: document.getElementById("af-chapter").value.trim(),
+          subject: document.getElementById("af-subject").value.trim() || "General",
+          card_count: Number(document.getElementById("af-count").value || 8),
+        }),
+      });
+      e.target.reset();
+      showToast(res.message, "success");
+      await loadAdminQotdAndFlashcards();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Generate & Publish to All Students";
+    }
+  });
 
   document.getElementById("coupon-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();

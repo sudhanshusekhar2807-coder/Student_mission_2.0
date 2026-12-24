@@ -1,6 +1,6 @@
 import { apiFetch, escapeHtml, formatDate, safeHttpUrl, showToast } from "/static/js/common.js";
 import { applyTranslations, getLang, setLang } from "/static/js/i18n.js";
-import { downloadCanvasPng, renderCertificateCanvas } from "/static/js/poster.js";
+import { downloadCanvasPng, renderCertificateCanvas, renderFeeReceiptCanvas } from "/static/js/poster.js";
 import { getTurnstileToken, isTurnstileActive, renderTurnstile, resetTurnstile } from "/static/js/turnstile.js";
 
 let dashboardData = null;
@@ -30,6 +30,8 @@ function switchTab(tabName) {
   });
   if (tabName === "analytics" && dashboardData) loadAnalytics();
   if (tabName === "revision" && dashboardData) loadRevisionBank();
+  if (tabName === "flashcards" && dashboardData) loadStudentFlashcards();
+  if (tabName === "fees" && dashboardData) loadStudentFees();
   if (tabName === "doubts" && dashboardData) loadStudentDoubts();
   if (tabName === "privacy" && dashboardData) loadPrivacyRequests();
 }
@@ -631,6 +633,183 @@ async function loadDashboard(switchView = true) {
 
   if (switchView) {
     switchTab(currentTab);
+  }
+  loadQotd();
+}
+
+async function loadQotd() {
+  const card = document.getElementById("qotd-card");
+  if (!card) return;
+  try {
+    const data = await apiFetch("/api/student/qotd");
+    const q = data.qotd;
+    if (!q) {
+      card.classList.add("hidden");
+      return;
+    }
+    const hall = data.hall_of_fame || [];
+    const hallHtml = hall.length
+      ? `<div style="font-size:0.78rem;color:var(--muted);border-top:1px dashed #fbbf24;padding-top:0.5rem;">
+          <strong>QOTD Hall of Fame:</strong> ${hall.slice(0, 5).map((h) => `#${h.rank} ${escapeHtml(h.display_name)} (${h.correct_count})`).join(" &bull; ")}
+        </div>`
+      : "";
+    if (q.answered) {
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
+          <span class="badge badge-amber">Question of the Day &bull; ${escapeHtml(q.q_date)}</span>
+          <span class="badge ${q.is_correct ? "badge-green" : "badge-red"}">${q.is_correct ? `Solved! +${q.bonus_xp} XP` : `Answer: ${escapeHtml(q.correct_option)}`}</span>
+        </div>
+        <strong style="font-size:0.95rem;">${escapeHtml(q.question_text)}</strong>
+        ${q.explanation ? `<p style="font-size:0.84rem;color:var(--indigo);">${escapeHtml(q.explanation)}</p>` : ""}
+        ${hallHtml}
+      `;
+    } else {
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
+          <span class="badge badge-amber">Question of the Day &bull; +${q.bonus_xp} Bonus XP</span>
+          ${q.topic ? `<span class="badge badge-indigo">${escapeHtml(q.topic)}</span>` : ""}
+        </div>
+        <strong style="font-size:0.98rem;">${escapeHtml(q.question_text)}</strong>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:0.45rem;">
+          ${["A", "B", "C", "D"]
+            .map(
+              (l) => `<button type="button" class="btn btn-outline btn-sm qotd-opt-btn" data-opt="${l}" style="justify-content:flex-start;text-align:left;">
+                <strong>${l}.</strong> ${escapeHtml(q[`option_${l.toLowerCase()}`])}
+              </button>`
+            )
+            .join("")}
+        </div>
+        ${hallHtml}
+      `;
+      card.querySelectorAll(".qotd-opt-btn").forEach((b) => {
+        b.addEventListener("click", async () => {
+          try {
+            const res = await apiFetch("/api/student/qotd/answer", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ selected_option: b.getAttribute("data-opt") }),
+            });
+            showToast(res.message || "Answered!", res.is_correct ? "success" : "info");
+            await loadQotd();
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        });
+      });
+    }
+    card.classList.remove("hidden");
+  } catch {
+    card.classList.add("hidden");
+  }
+}
+
+let fvDeck = null;
+let fvIdx = 0;
+let fvFlipped = false;
+
+function renderFlashCardView() {
+  if (!fvDeck || !fvDeck.cards?.length) return;
+  const c = fvDeck.cards[fvIdx];
+  document.getElementById("fv-title").textContent = fvDeck.title;
+  document.getElementById("fv-counter").textContent = `${fvIdx + 1} / ${fvDeck.cards.length}`;
+  document.getElementById("fv-side-badge").textContent = fvFlipped ? "ANSWER / FORMULA (Tap to Flip)" : "QUESTION (Tap to Flip)";
+  document.getElementById("fv-text").textContent = fvFlipped ? c.back : c.front;
+  document.getElementById("fv-stage").classList.toggle("flipped", fvFlipped);
+  document.getElementById("fv-formulas").textContent = fvDeck.formula_sheet || "No formula notes provided.";
+  document.getElementById("flash-viewer-card").classList.remove("hidden");
+}
+
+async function loadStudentFlashcards() {
+  const el = document.getElementById("stu-decks-list");
+  if (!el) return;
+  try {
+    const data = await apiFetch("/api/student/flashcards");
+    const decks = data.decks || [];
+    el.innerHTML = decks.length
+      ? decks
+          .map(
+            (d) => `<div style="border:1px solid var(--border);border-radius:10px;padding:0.75rem;display:grid;gap:0.35rem;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                <span class="badge ${d.owner_role === "admin" ? "badge-indigo" : "badge-amber"}">${d.owner_role === "admin" ? "Faculty Curated" : "My AI Deck"}</span>
+                <span class="badge badge-slate">${(d.cards || []).length} cards</span>
+              </div>
+              <strong>${escapeHtml(d.title)}</strong>
+              <small style="color:var(--muted);">${escapeHtml(d.subject || "General")}</small>
+              <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm open-deck-btn" data-id="${d.id}">Study Cards</button>
+                ${d.owner_role === "student" ? `<button type="button" class="btn btn-danger btn-sm del-deck-btn" data-id="${d.id}">Delete</button>` : ""}
+              </div>
+            </div>`
+          )
+          .join("")
+      : `<p style="color:var(--muted);font-size:0.88rem;">No decks yet. Generate your first AI Flashcard Deck!</p>`;
+
+    el.querySelectorAll(".open-deck-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        fvDeck = decks.find((x) => x.id === Number(b.getAttribute("data-id"))) || null;
+        fvIdx = 0;
+        fvFlipped = false;
+        renderFlashCardView();
+        document.getElementById("flash-viewer-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+    el.querySelectorAll(".del-deck-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        try {
+          await apiFetch(`/api/student/flashcards/${b.getAttribute("data-id")}`, { method: "DELETE" });
+          showToast("Deck deleted.", "success");
+          await loadStudentFlashcards();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function loadStudentFees() {
+  const tbody = document.getElementById("stu-fees-tbody");
+  const kpi = document.getElementById("stu-fees-kpi");
+  if (!tbody || !kpi) return;
+  try {
+    const data = await apiFetch("/api/student/fees");
+    const sm = data.summary || {};
+    kpi.innerHTML = `
+      <div class="kpi-card"><small>Total Fees</small><strong>₹${sm.total_due || 0}</strong></div>
+      <div class="kpi-card"><small>Paid</small><strong style="color:var(--emerald);">₹${sm.total_paid || 0}</strong></div>
+      <div class="kpi-card"><small>Pending Balance</small><strong style="color:var(--rose);">₹${sm.total_pending || 0}</strong></div>
+    `;
+    const fees = data.fees || [];
+    tbody.innerHTML = fees.length
+      ? fees
+          .map((f) => {
+            const cls = f.status === "paid" ? "badge-green" : f.status === "partial" ? "badge-amber" : "badge-red";
+            return `<tr>
+              <td><strong>${escapeHtml(f.receipt_no)}</strong><br/><small>${escapeHtml(f.month_label)} &bull; ${escapeHtml(f.title)}</small></td>
+              <td>Due: ₹${f.amount_due}<br/><small>Paid: ₹${f.amount_paid} | Bal: ₹${f.balance}</small></td>
+              <td><span class="badge ${cls}">${escapeHtml(f.status)}</span></td>
+              <td><button type="button" class="btn btn-outline btn-sm stu-view-rcpt" data-id="${f.id}">Receipt PNG</button></td>
+            </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="4" style="color:var(--muted);">No tuition fee records yet.</td></tr>`;
+
+    tbody.querySelectorAll(".stu-view-rcpt").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const fee = fees.find((x) => x.id === Number(b.getAttribute("data-id")));
+        if (!fee) return;
+        activeCertCode = fee.receipt_no;
+        document.getElementById("cert-modal-title").textContent = `Fee Receipt: ${fee.receipt_no}`;
+        document.getElementById("cert-verify-meta").textContent = `${fee.month_label} • Status: ${fee.status.toUpperCase()}`;
+        document.getElementById("cert-verify-link").classList.add("hidden");
+        await renderFeeReceiptCanvas(document.getElementById("cert-canvas"), fee);
+        document.getElementById("cert-modal").classList.add("open");
+      });
+    });
+  } catch (err) {
+    showToast(err.message, "error");
   }
 }
 
@@ -1408,6 +1587,54 @@ async function init() {
   });
   document.getElementById("cert-modal-close")?.addEventListener("click", () => {
     document.getElementById("cert-modal").classList.remove("open");
+    document.getElementById("cert-verify-link")?.classList.remove("hidden");
+  });
+  document.getElementById("stu-flash-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("sf-gen-btn");
+    btn.disabled = true;
+    btn.textContent = "Generating...";
+    try {
+      const res = await apiFetch("/api/student/flashcards/ai-generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chapter: document.getElementById("sf-chapter").value.trim(),
+          subject: document.getElementById("sf-subject").value.trim() || "General",
+          card_count: Number(document.getElementById("sf-count").value || 6),
+        }),
+      });
+      e.target.reset();
+      showToast(res.message, "success");
+      await loadStudentFlashcards();
+      fvDeck = res.deck;
+      fvIdx = 0;
+      fvFlipped = false;
+      renderFlashCardView();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Generate Deck with AI";
+    }
+  });
+  const flipCard = () => { fvFlipped = !fvFlipped; renderFlashCardView(); };
+  document.getElementById("fv-stage")?.addEventListener("click", flipCard);
+  document.getElementById("fv-flip-btn")?.addEventListener("click", flipCard);
+  document.getElementById("fv-prev-btn")?.addEventListener("click", () => {
+    if (!fvDeck?.cards?.length) return;
+    fvIdx = (fvIdx - 1 + fvDeck.cards.length) % fvDeck.cards.length;
+    fvFlipped = false;
+    renderFlashCardView();
+  });
+  document.getElementById("fv-next-btn")?.addEventListener("click", () => {
+    if (!fvDeck?.cards?.length) return;
+    fvIdx = (fvIdx + 1) % fvDeck.cards.length;
+    fvFlipped = false;
+    renderFlashCardView();
+  });
+  document.getElementById("fv-close-btn")?.addEventListener("click", () => {
+    document.getElementById("flash-viewer-card")?.classList.add("hidden");
   });
   document.getElementById("cert-download-btn")?.addEventListener("click", () => {
     downloadCanvasPng(document.getElementById("cert-canvas"), `${activeCertCode || "certificate"}.png`);

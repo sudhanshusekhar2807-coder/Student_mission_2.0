@@ -288,3 +288,99 @@ export function downloadCanvasPng(canvas, filename) {
   link.href = canvas.toDataURL("image/png");
   link.click();
 }
+
+export async function renderFeeReceiptCanvas(canvas, fee) {
+  const ctx = canvas.getContext("2d");
+  canvas.width = 1100;
+  canvas.height = 720;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 1100, 720);
+  ctx.strokeStyle = "#1e3a8a";
+  ctx.lineWidth = 10;
+  ctx.strokeRect(20, 20, 1060, 680);
+
+  // Header band
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(25, 25, 1050, 125);
+  const logo = await loadLogoImage();
+  if (logo) ctx.drawImage(logo, 56, 46, 82, 82);
+
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#fbbf24";
+  ctx.font = "800 30px Outfit, Arial, sans-serif";
+  ctx.fillText("STUDENT MISSION 2.0", 160, 82);
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = "500 18px Inter, Arial, sans-serif";
+  ctx.fillText("Official Tuition Fee Receipt  •  Learning • Achieving • Excelling", 160, 116);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "700 22px Outfit, Arial, sans-serif";
+  ctx.fillText(`Receipt: ${fee.receipt_no || ""}`, 1040, 82);
+  const statusColor = fee.status === "paid" ? "#4ade80" : fee.status === "partial" ? "#fbbf24" : "#f87171";
+  ctx.fillStyle = statusColor;
+  ctx.font = "800 20px Inter, Arial, sans-serif";
+  ctx.fillText(String(fee.status || "DUE").toUpperCase(), 1040, 116);
+
+  // Details grid
+  ctx.textAlign = "left";
+  const rows = [
+    ["Student Name", fee.student_name || ""],
+    ["Email / Phone", `${fee.student_email || ""}  ${fee.student_phone ? "• " + fee.student_phone : ""}`.trim()],
+    ["Fee Description", `${fee.title || "Monthly Tuition Fee"} (${fee.month_label || ""})`],
+    ["Payment Mode", fee.payment_mode || "—"],
+    ["Due Date", fee.due_date || "—"],
+    ["Paid On", fee.paid_at ? new Date(fee.paid_at).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "Pending"],
+  ];
+  let y = 210;
+  rows.forEach(([label, val]) => {
+    ctx.fillStyle = "#64748b";
+    ctx.font = "600 18px Inter, Arial, sans-serif";
+    ctx.fillText(label, 70, y);
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "700 20px Inter, Arial, sans-serif";
+    ctx.fillText(String(val).slice(0, 56), 310, y);
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(70, y + 16);
+    ctx.lineTo(1030, y + 16);
+    ctx.stroke();
+    y += 52;
+  });
+
+  // Amount summary boxes
+  const bal = Math.max(0, Number(fee.amount_due || 0) - Number(fee.amount_paid || 0));
+  const cards = [
+    { lbl: "AMOUNT DUE", val: `₹${fee.amount_due || 0}`, col: "#1e3a8a", bg: "#eff6ff" },
+    { lbl: "AMOUNT PAID", val: `₹${fee.amount_paid || 0}`, col: "#15803d", bg: "#f0fdf4" },
+    { lbl: "BALANCE", val: `₹${bal}`, col: bal > 0 ? "#b91c1c" : "#15803d", bg: bal > 0 ? "#fef2f2" : "#f0fdf4" },
+  ];
+  cards.forEach((c, idx) => {
+    const cx = 70 + idx * 330;
+    ctx.fillStyle = c.bg;
+    ctx.strokeStyle = c.col;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(cx, 530, 300, 100, 14);
+    ctx.fill();
+    ctx.stroke();
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#64748b";
+    ctx.font = "700 16px Inter, Arial, sans-serif";
+    ctx.fillText(c.lbl, cx + 150, 566);
+    ctx.fillStyle = c.col;
+    ctx.font = "800 32px Outfit, Arial, sans-serif";
+    ctx.fillText(c.val, cx + 150, 610);
+  });
+
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#64748b";
+  ctx.font = "500 15px Inter, Arial, sans-serif";
+  ctx.fillText(fee.notes ? `Note: ${String(fee.notes).slice(0, 70)}` : "Computer-generated receipt from Student Mission 2.0", 70, 672);
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "700 16px Outfit, Arial, sans-serif";
+  ctx.fillText("Authorized Signatory", 1030, 672);
+}

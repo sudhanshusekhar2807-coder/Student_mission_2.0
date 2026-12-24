@@ -12,7 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
 
-from app.ai_service import generate_doubt_hint, generate_question_hint
+from app.ai_service import generate_doubt_hint, generate_flashcards_and_formulas, generate_question_hint
 from app.auth import check_rate_limit_db, record_rate_limit_hit_db
 from app.database import get_db, utc_now_iso
 from app.deps import (
@@ -58,6 +58,17 @@ class ViolationInput(BaseModel):
 
 class CouponApplyInput(BaseModel):
     code: str = Field(..., min_length=2, max_length=32)
+
+
+class QotdAnswerInput(BaseModel):
+    selected_option: str = Field(..., pattern="^[AaBbCcDd]$")
+
+
+class StudentFlashcardGenerateInput(BaseModel):
+    chapter: str = Field(..., min_length=3, max_length=200)
+    subject: str = Field(default="General", min_length=2, max_length=80)
+    exam_level: str = Field(default="Foundation (Classes 6th-10th)", max_length=120)
+    card_count: int = Field(default=6, ge=3, le=12)
 
 
 def _group_filter_clause(group_ids: list[int], link_table: str, fk_col: str, item_alias: str) -> tuple[str, list]:
@@ -1802,3 +1813,264 @@ def claim_attempt_certificate(
     conn.commit()
     created = conn.execute("SELECT * FROM certificates WHERE attempt_id = ?", (attempt_id,)).fetchone()
     return {"certificate": dict(created), "newly_issued": True}
+
+
+def _today_ist_str() -> str:
+    return (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date().isoformat()
+
+
+def _ensure_today_qotd(conn: sqlite3.Connection) -> Optional[dict]:
+    """Return today's QOTD (IST), auto-selecting a deterministic fallback from published questions if unscheduled."""
+    today_str = _today_ist_str()
+    row = conn.execute("SELECT * FROM qotd_questions WHERE q_date = ?", (today_str,)).fetchone()
+    if row:
+        return dict(row)
+    # Auto-pick from published questions so students always have a daily challenge
+    q_rows = conn.execute(
+        """SELECT q.* FROM questions q JOIN assessments a ON a.id = q.assessment_id
+           WHERE a.is_published = 1 ORDER BY q.id ASC LIMIT 500"""
+    ).fetchall()
+    if not q_rows:
+        return None
+    idx = int(datetime.now(timezone.utc).strftime("%Y%m%d")) % len(q_rows)
+    picked = q_rows[idx]
+    try:
+        conn.execute(
+            """INSERT INTO qotd_questions
+               (q_date, question_text, option_a, option_b, option_c, option_d,
+                correct_option, explanation, topic, bonus_xp, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 15, ?)""",
+            (
+                today_str,
+                picked["question_text"],
+                picked["option_a"],
+                picked["option_b"],
+                picked["option_c"],
+                picked["option_d"],
+                picked["correct_option"],
+                picked["explanation"] or "",
+                picked["topic"] or "",
+                utc_now_iso(),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+    row = conn.execute("SELECT * FROM qotd_questions WHERE q_date = ?", (today_str,)).fetchone()
+    return dict(row) if row else None
+
+
+@router.get("/qotd")
+def get_student_qotd(
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Return today's Question of the Day (hiding answer until submitted) + QOTD Hall of Fame."""
+    sid = int(student["id"])
+    q = _ensure_today_qotd(conn)
+    hall_rows = conn.execute(
+        """SELECT u.id AS student_id, u.name, u.show_on_leaderboard,
+                  SUM(CASE WHEN qa.is_correct = 1 THEN 1 ELSE 0 END) AS correct_count,
+                  COUNT(*) AS total_answered
+           FROM qotd_answers qa JOIN users u ON u.id = qa.student_id
+           GROUP BY u.id, u.name, u.show_on_leaderboard
+           ORDER BY correct_count DESC, total_answered DESC LIMIT 10"""
+    ).fetchall()
+    hall = []
+    for idx, hr in enumerate(hall_rows, start=1):
+        is_me = int(hr["student_id"]) == sid
+        display = hr["name"] if (is_me or int(hr["show_on_leaderboard"] or 0) == 1) else "Anonymous Learner"
+        hall.append(
+            {
+                "rank": idx,
+                "display_name": display,
+                "is_me": is_me,
+                "correct_count": int(hr["correct_count"] or 0),
+                "total_answered": int(hr["total_answered"] or 0),
+            }
+        )
+
+    if not q:
+        return {"qotd": None, "hall_of_fame": hall}
+
+    ans = conn.execute(
+        "SELECT selected_option, is_correct, answered_at FROM qotd_answers WHERE qotd_id = ? AND student_id = ?",
+        (int(q["id"]), sid),
+    ).fetchone()
+    payload = {
+        "id": int(q["id"]),
+        "q_date": q["q_date"],
+        "question_text": q["question_text"],
+        "option_a": q["option_a"],
+        "option_b": q["option_b"],
+        "option_c": q["option_c"],
+        "option_d": q["option_d"],
+        "topic": q["topic"] or "",
+        "bonus_xp": int(q["bonus_xp"] or 15),
+        "answered": bool(ans),
+    }
+    if ans:
+        payload["selected_option"] = ans["selected_option"]
+        payload["is_correct"] = bool(ans["is_correct"])
+        payload["correct_option"] = q["correct_option"]
+        payload["explanation"] = q["explanation"] or ""
+    return {"qotd": payload, "hall_of_fame": hall}
+
+
+@router.post("/qotd/answer")
+def answer_student_qotd(
+    payload: QotdAnswerInput,
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Submit today's QOTD answer once to earn Bonus XP and extend daily streak."""
+    sid = int(student["id"])
+    q = _ensure_today_qotd(conn)
+    if not q:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Question of the Day available yet.")
+    qid = int(q["id"])
+    existing = conn.execute(
+        "SELECT selected_option, is_correct FROM qotd_answers WHERE qotd_id = ? AND student_id = ?",
+        (qid, sid),
+    ).fetchone()
+    if existing:
+        return {
+            "already_answered": True,
+            "selected_option": existing["selected_option"],
+            "is_correct": bool(existing["is_correct"]),
+            "correct_option": q["correct_option"],
+            "explanation": q["explanation"] or "",
+            "xp_earned": 0,
+        }
+    pick = payload.selected_option.upper()
+    ok = pick == q["correct_option"]
+    bonus_xp = int(q["bonus_xp"] or 15) if ok else 5
+    conn.execute(
+        "INSERT INTO qotd_answers (qotd_id, student_id, selected_option, is_correct, answered_at) VALUES (?, ?, ?, ?, ?)",
+        (qid, sid, pick, 1 if ok else 0, utc_now_iso()),
+    )
+    conn.commit()
+    return {
+        "already_answered": False,
+        "selected_option": pick,
+        "is_correct": ok,
+        "correct_option": q["correct_option"],
+        "explanation": q["explanation"] or "",
+        "xp_earned": bonus_xp,
+        "message": f"Correct! +{bonus_xp} Bonus XP earned!" if ok else f"Good try! +{bonus_xp} XP for practicing today.",
+    }
+
+
+def _serialize_deck(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    try:
+        d["cards"] = json.loads(d.pop("cards_json", "[]") or "[]")
+    except Exception:
+        d["cards"] = []
+    return d
+
+
+@router.get("/flashcards")
+def list_student_flashcards(
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """List curated admin flashcard decks + student's own AI-generated decks."""
+    sid = int(student["id"])
+    rows = conn.execute(
+        """SELECT * FROM flashcard_decks
+           WHERE target_all = 1 OR owner_id = ?
+           ORDER BY id DESC LIMIT 100""",
+        (sid,),
+    ).fetchall()
+    return {"decks": [_serialize_deck(r) for r in rows]}
+
+
+@router.post("/flashcards/ai-generate", status_code=status.HTTP_201_CREATED)
+def student_generate_flashcards(
+    payload: StudentFlashcardGenerateInput,
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Generate a personal AI flashcard deck + formula cheat sheet (rate-limited)."""
+    sid = int(student["id"])
+    check_rate_limit_db(
+        conn, f"ai_flash:stu:{sid}", max_attempts=5, window_seconds=86400,
+        detail="Daily AI Flashcard limit reached (5 decks/day). Come back tomorrow!",
+    )
+    check_rate_limit_db(
+        conn, "ai_flash:global:day", max_attempts=80, window_seconds=86400,
+        detail="Daily AI Flashcard quota reached. Please try again tomorrow.",
+    )
+    generated = generate_flashcards_and_formulas(
+        chapter=payload.chapter,
+        subject=payload.subject,
+        exam_level=payload.exam_level,
+        card_count=payload.card_count,
+    )
+    cur = conn.execute(
+        """INSERT INTO flashcard_decks
+           (owner_id, owner_role, title, subject, exam_level, target_all, cards_json, formula_sheet, created_at)
+           VALUES (?, 'student', ?, ?, ?, 0, ?, ?, ?)""",
+        (
+            sid,
+            generated["title"],
+            payload.subject.strip(),
+            payload.exam_level.strip(),
+            json.dumps(generated["cards"]),
+            generated["formula_sheet"],
+            utc_now_iso(),
+        ),
+    )
+    record_rate_limit_hit_db(conn, f"ai_flash:stu:{sid}", window_seconds=86400)
+    record_rate_limit_hit_db(conn, "ai_flash:global:day", window_seconds=86400)
+    row = conn.execute("SELECT * FROM flashcard_decks WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {"deck": _serialize_deck(row), "message": "Flashcard deck & formula sheet created!"}
+
+
+@router.delete("/flashcards/{deck_id}")
+def delete_student_flashcard_deck(
+    deck_id: int,
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    cur = conn.execute(
+        "DELETE FROM flashcard_decks WHERE id = ? AND owner_id = ? AND owner_role = 'student'",
+        (deck_id, student["id"]),
+    )
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deck not found or cannot be deleted.")
+    return {"message": "Deck deleted."}
+
+
+@router.get("/fees")
+def list_student_fees(
+    student: dict = Depends(require_student),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """List the logged-in student's tuition fee ledger and numbered receipts."""
+    rows = conn.execute(
+        "SELECT * FROM fee_records WHERE student_id = ? ORDER BY id DESC",
+        (student["id"],),
+    ).fetchall()
+    fees = []
+    total_due = 0
+    total_paid = 0
+    for r in rows:
+        d = dict(r)
+        d["balance"] = max(0, int(d["amount_due"]) - int(d["amount_paid"]))
+        d["student_name"] = student["name"]
+        d["student_email"] = student["email"]
+        d["student_phone"] = student["phone"]
+        total_due += int(d["amount_due"])
+        total_paid += int(d["amount_paid"])
+        fees.append(d)
+    return {
+        "fees": fees,
+        "summary": {
+            "total_due": total_due,
+            "total_paid": total_paid,
+            "total_pending": max(0, total_due - total_paid),
+        },
+    }

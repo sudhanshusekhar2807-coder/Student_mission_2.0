@@ -1206,6 +1206,46 @@ th {
   background: #15803d;
 }
 
+/* Daily QOTD Card */
+.qotd-card {
+  background: linear-gradient(135deg, #fffbeb 0%, #eff6ff 100%);
+  border: 1.5px solid #f59e0b;
+  border-radius: 14px;
+  padding: 1.1rem 1.25rem;
+  margin-bottom: 1.25rem;
+  display: grid;
+  gap: 0.7rem;
+}
+
+/* Interactive Flashcards */
+.flashcard-stage {
+  border: 2px solid var(--indigo);
+  border-radius: 16px;
+  padding: 2rem 1.5rem;
+  min-height: 190px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  cursor: pointer;
+  background: linear-gradient(135deg, #ffffff 0%, #eff6ff 100%);
+  box-shadow: 0 12px 28px -18px rgba(30, 58, 138, 0.35);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+.flashcard-stage.flipped {
+  background: linear-gradient(135deg, #f0fdf4 0%, #fffbeb 100%);
+  border-color: var(--emerald);
+}
+.formula-sheet-box {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1rem 1.15rem;
+  white-space: pre-line;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: #0f172a;
+}
+
 @media print {
   .portal-sidebar,
   .portal-topbar,

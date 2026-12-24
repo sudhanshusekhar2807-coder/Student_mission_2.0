@@ -156,7 +156,9 @@
         <button data-tab="mocks"><span data-i18n="tab_mocks">Paid Mock Tests</span> <span id="cnt-mocks" class="badge badge-amber">0</span></button>
         <button data-tab="analytics"><span data-i18n="tab_analytics">Performance</span></button>
         <button data-tab="revision"><span data-i18n="tab_revision">Revise Mistakes</span> <span id="cnt-revision" class="badge badge-red">0</span></button>
+        <button data-tab="flashcards"><span data-i18n="tab_flashcards">Flashcards</span></button>
         <button data-tab="doubts"><span data-i18n="tab_doubts">Ask Doubts</span> <span id="cnt-doubts" class="badge badge-indigo">0</span></button>
+        <button data-tab="fees"><span data-i18n="tab_fees">My Fees</span></button>
         <button data-tab="privacy"><span data-i18n="tab_privacy">Privacy &amp; Data</span></button>
       </nav>
 
@@ -179,6 +181,9 @@
           <button id="refresh-btn" class="btn btn-outline btn-sm" data-i18n="btn_refresh">Refresh Portal</button>
         </div>
       </div>
+
+      <!-- Daily Question of the Day (Pinned at top) -->
+      <div id="qotd-card" class="qotd-card hidden"></div>
 
       <!-- Tab: Notices -->
       <section id="tab-notices" class="tab-panel">
@@ -311,6 +316,79 @@
 
         <div id="rev-practice-box" class="card hidden" style="margin-bottom:1rem;border-color:var(--amber);"></div>
         <div id="revision-list" class="form-grid"></div>
+      </section>
+
+      <!-- Tab: AI Revision Flashcards & Formula Sheets -->
+      <section id="tab-flashcards" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;">
+          <div class="card">
+            <h3>AI Flashcards &amp; Formula Sheet</h3>
+            <p style="font-size:0.86rem;color:var(--muted);">Enter any chapter name to generate tap-to-flip revision cards and a crisp formula cheat sheet (5/day).</p>
+            <form id="stu-flash-form" class="form-grid">
+              <div class="field">
+                <label for="sf-chapter">Chapter / Topic *</label>
+                <input id="sf-chapter" required minlength="3" maxlength="200" placeholder="e.g. Simple &amp; Compound Interest" />
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="sf-subject">Subject</label>
+                  <input id="sf-subject" maxlength="80" value="Mathematics" />
+                </div>
+                <div class="field">
+                  <label for="sf-count">Cards (3–12)</label>
+                  <input id="sf-count" type="number" min="3" max="12" value="6" />
+                </div>
+              </div>
+              <button id="sf-gen-btn" type="submit" class="btn btn-primary btn-sm">Generate Deck with AI</button>
+            </form>
+          </div>
+          <div class="card">
+            <h3>Saved Decks</h3>
+            <div id="stu-decks-list" style="display:grid;gap:0.65rem;"></div>
+          </div>
+        </div>
+
+        <div id="flash-viewer-card" class="card hidden" style="margin-top:1.25rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+            <h3 id="fv-title">Deck Title</h3>
+            <button id="fv-close-btn" type="button" class="btn btn-outline btn-sm">Close</button>
+          </div>
+          <div id="fv-stage" class="flashcard-stage" role="button" tabindex="0">
+            <div>
+              <span id="fv-side-badge" class="badge badge-indigo">QUESTION (Tap to Flip)</span>
+              <h3 id="fv-text" style="margin-top:0.6rem;"></h3>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <button id="fv-prev-btn" type="button" class="btn btn-outline btn-sm">&larr; Prev</button>
+            <strong id="fv-counter">1 / 1</strong>
+            <button id="fv-flip-btn" type="button" class="btn btn-amber btn-sm">Flip Card</button>
+            <button id="fv-next-btn" type="button" class="btn btn-outline btn-sm">Next &rarr;</button>
+          </div>
+          <div style="border-top:1px solid var(--border);padding-top:0.85rem;">
+            <strong>Formula &amp; Key Points Cheat Sheet</strong>
+            <div id="fv-formulas" class="formula-sheet-box" style="margin-top:0.5rem;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: My Tuition Fees & Receipts -->
+      <section id="tab-fees" class="tab-panel hidden">
+        <h3 style="margin-bottom:1rem;">My Tuition Fee Ledger &amp; Receipts</h3>
+        <div id="stu-fees-kpi" class="kpi-grid" style="margin-bottom:1rem;"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Receipt &amp; Month</th>
+                <th>Due / Paid</th>
+                <th>Status</th>
+                <th>Receipt</th>
+              </tr>
+            </thead>
+            <tbody id="stu-fees-tbody"></tbody>
+          </table>
+        </div>
       </section>
 
       <!-- Tab: Doubt-Solving Q&A Desk -->

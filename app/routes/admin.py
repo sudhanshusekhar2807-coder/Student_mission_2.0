@@ -27,8 +27,13 @@ from app.deps import (
     serve_stored_file,
     validate_external_url,
 )
-from app.ai_service import generate_mcqs, get_gemini_model, is_ai_configured
-from app.email_service import send_batch_alert_email, send_doubt_reply_email, send_payment_status_email
+from app.ai_service import generate_flashcards_and_formulas, generate_mcqs, get_gemini_model, is_ai_configured
+from app.email_service import (
+    send_batch_alert_email,
+    send_doubt_reply_email,
+    send_fee_reminder_email,
+    send_payment_status_email,
+)
 from app.storage import delete_bytes
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin)])
@@ -107,6 +112,51 @@ class ScholarshipCampaignInput(BaseModel):
     prizes: list[str] = Field(default_factory=list)
     reward_coupon_hint: str = Field(default="", max_length=300)
     registration_note: str = Field(default="", max_length=300)
+
+
+class QotdCreateInput(BaseModel):
+    q_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    question_text: str = Field(..., min_length=3, max_length=2000)
+    option_a: str = Field(..., min_length=1, max_length=500)
+    option_b: str = Field(..., min_length=1, max_length=500)
+    option_c: str = Field(..., min_length=1, max_length=500)
+    option_d: str = Field(..., min_length=1, max_length=500)
+    correct_option: str = Field(..., pattern="^[AaBbCcDd]$")
+    explanation: str = Field(default="", max_length=1000)
+    topic: str = Field(default="", max_length=80)
+    bonus_xp: int = Field(default=15, ge=5, le=100)
+
+
+class QotdAiInput(BaseModel):
+    q_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    topic: str = Field(..., min_length=3, max_length=200)
+    exam_level: str = Field(default="Foundation (Classes 6th-10th)", max_length=120)
+    bonus_xp: int = Field(default=15, ge=5, le=100)
+
+
+class AdminFlashcardAiInput(BaseModel):
+    chapter: str = Field(..., min_length=3, max_length=200)
+    subject: str = Field(default="General", min_length=2, max_length=80)
+    exam_level: str = Field(default="Foundation (Classes 6th-10th)", max_length=120)
+    card_count: int = Field(default=8, ge=3, le=15)
+
+
+class FeeCreateInput(BaseModel):
+    student_id: Optional[int] = None
+    group_id: Optional[int] = None
+    month_label: str = Field(..., min_length=2, max_length=40)
+    title: str = Field(default="Monthly Tuition Fee", min_length=2, max_length=120)
+    amount_due: int = Field(..., gt=0, le=500000)
+    amount_paid: int = Field(default=0, ge=0, le=500000)
+    due_date: str = Field(default="", max_length=30)
+    payment_mode: str = Field(default="", max_length=40)
+    notes: str = Field(default="", max_length=400)
+
+
+class FeeUpdateInput(BaseModel):
+    amount_paid: int = Field(..., ge=0, le=500000)
+    payment_mode: str = Field(default="Cash", max_length=40)
+    notes: str = Field(default="", max_length=400)
 
 
 class QuestionInput(BaseModel):
@@ -1731,6 +1781,370 @@ def admin_revoke_certificate(
     log_audit_event(conn, admin["id"], "revoke_certificate", "certificate", row["code"])
     conn.commit()
     return {"message": "Certificate revoked."}
+
+
+# ---------- Daily Question of the Day (QOTD) ----------
+@router.get("/qotd")
+def list_admin_qotd(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    rows = conn.execute(
+        """SELECT q.*,
+                  (SELECT COUNT(*) FROM qotd_answers qa WHERE qa.qotd_id = q.id) AS total_answers,
+                  (SELECT COUNT(*) FROM qotd_answers qa WHERE qa.qotd_id = q.id AND qa.is_correct = 1) AS correct_answers
+           FROM qotd_questions q ORDER BY q.q_date DESC LIMIT 60"""
+    ).fetchall()
+    return {"items": [dict(r) for r in rows]}
+
+
+@router.post("/qotd", status_code=status.HTTP_201_CREATED)
+def upsert_admin_qotd(
+    payload: QotdCreateInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    now = utc_now_iso()
+    conn.execute(
+        """INSERT INTO qotd_questions
+           (q_date, question_text, option_a, option_b, option_c, option_d,
+            correct_option, explanation, topic, bonus_xp, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(q_date) DO UPDATE SET
+             question_text = excluded.question_text,
+             option_a = excluded.option_a,
+             option_b = excluded.option_b,
+             option_c = excluded.option_c,
+             option_d = excluded.option_d,
+             correct_option = excluded.correct_option,
+             explanation = excluded.explanation,
+             topic = excluded.topic,
+             bonus_xp = excluded.bonus_xp""",
+        (
+            payload.q_date,
+            payload.question_text.strip(),
+            payload.option_a.strip(),
+            payload.option_b.strip(),
+            payload.option_c.strip(),
+            payload.option_d.strip(),
+            payload.correct_option.upper(),
+            payload.explanation.strip(),
+            payload.topic.strip(),
+            payload.bonus_xp,
+            admin["id"],
+            now,
+        ),
+    )
+    conn.commit()
+    return {"message": f"Question of the Day saved for {payload.q_date}!"}
+
+
+@router.post("/qotd/ai-generate", status_code=status.HTTP_201_CREATED)
+def ai_generate_admin_qotd(
+    payload: QotdAiInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    mcqs = generate_mcqs(topic=payload.topic, count=1, difficulty="Medium", exam_level=payload.exam_level, marks=1)
+    q = mcqs[0]
+    conn.execute(
+        """INSERT INTO qotd_questions
+           (q_date, question_text, option_a, option_b, option_c, option_d,
+            correct_option, explanation, topic, bonus_xp, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(q_date) DO UPDATE SET
+             question_text = excluded.question_text,
+             option_a = excluded.option_a,
+             option_b = excluded.option_b,
+             option_c = excluded.option_c,
+             option_d = excluded.option_d,
+             correct_option = excluded.correct_option,
+             explanation = excluded.explanation,
+             topic = excluded.topic,
+             bonus_xp = excluded.bonus_xp""",
+        (
+            payload.q_date, q["question_text"], q["option_a"], q["option_b"], q["option_c"], q["option_d"],
+            q["correct_option"], q["explanation"], q.get("topic") or payload.topic.strip(), payload.bonus_xp,
+            admin["id"], utc_now_iso(),
+        ),
+    )
+    log_audit_event(conn, admin["id"], "ai_generate_qotd", "qotd", payload.q_date, payload.topic[:80])
+    conn.commit()
+    return {"question": q, "message": f"AI QOTD scheduled for {payload.q_date}!"}
+
+
+@router.delete("/qotd/{qotd_id}")
+def delete_admin_qotd(qotd_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    cur = conn.execute("DELETE FROM qotd_questions WHERE id = ?", (qotd_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="QOTD not found.")
+    return {"message": "QOTD deleted."}
+
+
+# ---------- AI Flashcards & Formula Sheets ----------
+@router.get("/flashcards")
+def list_admin_flashcards(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    rows = conn.execute(
+        "SELECT * FROM flashcard_decks WHERE owner_role = 'admin' ORDER BY id DESC LIMIT 100"
+    ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["cards"] = json.loads(d.pop("cards_json", "[]") or "[]")
+        except Exception:
+            d["cards"] = []
+        out.append(d)
+    return {"decks": out}
+
+
+@router.post("/flashcards/ai-generate", status_code=status.HTTP_201_CREATED)
+def admin_generate_flashcards(
+    payload: AdminFlashcardAiInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    generated = generate_flashcards_and_formulas(
+        chapter=payload.chapter,
+        subject=payload.subject,
+        exam_level=payload.exam_level,
+        card_count=payload.card_count,
+    )
+    cur = conn.execute(
+        """INSERT INTO flashcard_decks
+           (owner_id, owner_role, title, subject, exam_level, target_all, cards_json, formula_sheet, created_at)
+           VALUES (?, 'admin', ?, ?, ?, 1, ?, ?, ?)""",
+        (
+            admin["id"],
+            generated["title"],
+            payload.subject.strip(),
+            payload.exam_level.strip(),
+            json.dumps(generated["cards"]),
+            generated["formula_sheet"],
+            utc_now_iso(),
+        ),
+    )
+    log_audit_event(conn, admin["id"], "ai_generate_flashcards", "flashcard_deck", cur.lastrowid, payload.chapter[:80])
+    conn.commit()
+    return {"id": cur.lastrowid, "deck": generated, "message": "Published AI Flashcard Deck & Formula Sheet to all students!"}
+
+
+@router.delete("/flashcards/{deck_id}")
+def delete_admin_flashcards(deck_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    cur = conn.execute("DELETE FROM flashcard_decks WHERE id = ?", (deck_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deck not found.")
+    return {"message": "Flashcard deck deleted."}
+
+
+# ---------- Student Tuition Fee Ledger, Receipts & Reminders ----------
+def _next_receipt_no(conn: sqlite3.Connection) -> str:
+    yr = datetime.now(timezone.utc).year
+    token = secrets.token_hex(3).upper()
+    return f"SMF-{yr}-{token}"
+
+
+def _fee_status(amount_due: int, amount_paid: int) -> str:
+    if amount_paid >= amount_due and amount_due > 0:
+        return "paid"
+    if amount_paid > 0:
+        return "partial"
+    return "due"
+
+
+@router.get("/fees")
+def list_admin_fees(
+    status_filter: Optional[str] = None,
+    student_id: Optional[int] = None,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    parts = []
+    params: list = []
+    if status_filter in ("due", "partial", "paid"):
+        parts.append("f.status = ?")
+        params.append(status_filter)
+    if student_id is not None:
+        parts.append("f.student_id = ?")
+        params.append(int(student_id))
+    where = f"WHERE {' AND '.join(parts)}" if parts else ""
+    rows = conn.execute(
+        f"""SELECT f.*, u.name AS student_name, u.email AS student_email, u.phone AS student_phone
+            FROM fee_records f JOIN users u ON u.id = f.student_id
+            {where}
+            ORDER BY CASE f.status WHEN 'due' THEN 0 WHEN 'partial' THEN 1 ELSE 2 END, f.id DESC""",
+        params,
+    ).fetchall()
+    items = []
+    total_due = 0
+    total_paid = 0
+    paid_cnt = partial_cnt = due_cnt = 0
+    for r in rows:
+        d = dict(r)
+        d["balance"] = max(0, int(d["amount_due"]) - int(d["amount_paid"]))
+        total_due += int(d["amount_due"])
+        total_paid += int(d["amount_paid"])
+        if d["status"] == "paid":
+            paid_cnt += 1
+        elif d["status"] == "partial":
+            partial_cnt += 1
+        else:
+            due_cnt += 1
+        items.append(d)
+    return {
+        "fees": items,
+        "summary": {
+            "total_due": total_due,
+            "total_collected": total_paid,
+            "total_pending": max(0, total_due - total_paid),
+            "paid_count": paid_cnt,
+            "partial_count": partial_cnt,
+            "due_count": due_cnt,
+        },
+    }
+
+
+@router.post("/fees", status_code=status.HTTP_201_CREATED)
+def create_admin_fees(
+    payload: FeeCreateInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Create a tuition fee entry for one student or bulk-generate for an entire batch group."""
+    target_sids: list[int] = []
+    if payload.student_id:
+        row = conn.execute("SELECT id FROM users WHERE id = ? AND role = 'student'", (payload.student_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+        target_sids = [int(row["id"])]
+    elif payload.group_id:
+        g_rows = conn.execute(
+            """SELECT u.id FROM users u JOIN student_groups sg ON sg.student_id = u.id
+               WHERE sg.group_id = ? AND u.role = 'student' AND u.is_active = 1""",
+            (payload.group_id,),
+        ).fetchall()
+        target_sids = [int(r["id"]) for r in g_rows]
+        if not target_sids:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No active students found in that group.")
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Select a student or a batch group.")
+
+    now = utc_now_iso()
+    paid_amt = min(payload.amount_due, payload.amount_paid) if len(target_sids) == 1 else 0
+    st = _fee_status(payload.amount_due, paid_amt)
+    paid_at = now if st == "paid" else ""
+    created_ids = []
+    for sid in target_sids:
+        cur = conn.execute(
+            """INSERT INTO fee_records
+               (receipt_no, student_id, month_label, title, amount_due, amount_paid, due_date,
+                payment_mode, status, notes, paid_at, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                _next_receipt_no(conn), sid, payload.month_label.strip(), payload.title.strip(),
+                payload.amount_due, paid_amt, payload.due_date.strip(), payload.payment_mode.strip(),
+                st, payload.notes.strip(), paid_at, now, now,
+            ),
+        )
+        created_ids.append(cur.lastrowid)
+    log_audit_event(conn, admin["id"], "create_fees", "fee_record", ",".join(str(x) for x in created_ids[:10]), f"count={len(created_ids)} month={payload.month_label}")
+    conn.commit()
+    return {"created_count": len(created_ids), "message": f"Created {len(created_ids)} fee record(s)!"}
+
+
+@router.patch("/fees/{fee_id}")
+def update_admin_fee(
+    fee_id: int,
+    payload: FeeUpdateInput,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    row = conn.execute(
+        """SELECT f.*, u.email AS student_email, u.name AS student_name
+           FROM fee_records f JOIN users u ON u.id = f.student_id WHERE f.id = ?""",
+        (fee_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fee record not found.")
+    amt_due = int(row["amount_due"])
+    amt_paid = min(amt_due, int(payload.amount_paid))
+    new_status = _fee_status(amt_due, amt_paid)
+    now = utc_now_iso()
+    paid_at = (row["paid_at"] or now) if new_status == "paid" else ""
+    conn.execute(
+        """UPDATE fee_records
+           SET amount_paid = ?, payment_mode = ?, status = ?, notes = ?, paid_at = ?, updated_at = ?
+           WHERE id = ?""",
+        (amt_paid, payload.payment_mode.strip(), new_status, payload.notes.strip(), paid_at, now, fee_id),
+    )
+    log_audit_event(conn, admin["id"], f"fee_{new_status}", "fee_record", row["receipt_no"], f"paid={amt_paid}/{amt_due}")
+    conn.commit()
+    if new_status == "paid":
+        try:
+            send_fee_reminder_email(
+                row["student_email"], row["student_name"], row["month_label"], row["title"],
+                amt_due, amt_paid, row["due_date"], row["receipt_no"],
+            )
+        except Exception:
+            pass
+    return {"status": new_status, "amount_paid": amt_paid, "message": f"Fee updated ({new_status.upper()})."}
+
+
+@router.post("/fees/{fee_id}/remind")
+def send_admin_fee_reminder(
+    fee_id: int,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    row = conn.execute(
+        """SELECT f.*, u.email AS student_email, u.name AS student_name
+           FROM fee_records f JOIN users u ON u.id = f.student_id WHERE f.id = ?""",
+        (fee_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fee record not found.")
+    ok = send_fee_reminder_email(
+        row["student_email"], row["student_name"], row["month_label"], row["title"],
+        int(row["amount_due"]), int(row["amount_paid"]), row["due_date"], row["receipt_no"],
+    )
+    log_audit_event(conn, admin["id"], "fee_email_reminder", "fee_record", row["receipt_no"], f"sent={ok}")
+    conn.commit()
+    return {"sent": ok, "message": "Fee email sent via Brevo!" if ok else "Email could not be sent (check Brevo config)."}
+
+
+@router.delete("/fees/{fee_id}")
+def delete_admin_fee(
+    fee_id: int,
+    admin: dict = Depends(require_admin),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    row = conn.execute("SELECT receipt_no FROM fee_records WHERE id = ?", (fee_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fee record not found.")
+    conn.execute("DELETE FROM fee_records WHERE id = ?", (fee_id,))
+    log_audit_event(conn, admin["id"], "delete_fee", "fee_record", row["receipt_no"])
+    conn.commit()
+    return {"message": "Fee record deleted."}
+
+
+@router.get("/export/fees.csv")
+def export_fees_csv(conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    rows = conn.execute(
+        """SELECT f.*, u.name AS student_name, u.email AS student_email, u.phone AS student_phone
+           FROM fee_records f JOIN users u ON u.id = f.student_id ORDER BY f.id DESC"""
+    ).fetchall()
+    csv_rows = [
+        [
+            r["receipt_no"], r["student_name"], r["student_email"], r["student_phone"],
+            r["month_label"], r["title"], r["amount_due"], r["amount_paid"],
+            max(0, int(r["amount_due"]) - int(r["amount_paid"])), r["status"],
+            r["payment_mode"], r["due_date"], r["paid_at"], r["notes"],
+        ]
+        for r in rows
+    ]
+    return _csv_response(
+        "tuition-fees.csv",
+        ["Receipt No", "Student", "Email", "Phone", "Month", "Title", "Amount Due", "Amount Paid", "Balance", "Status", "Mode", "Due Date", "Paid At", "Notes"],
+        csv_rows,
+    )
 
 
 @router.get("/audit-logs")

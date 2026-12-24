@@ -102,6 +102,8 @@
         <button data-tab="quizzes">Timed Quizzes</button>
         <button data-tab="mocks">Paid Mock Tests</button>
         <button data-tab="payments">Payment Approvals <span id="nav-pending-badge" class="badge badge-amber">0</span></button>
+        <button data-tab="fees">Fee Ledger</button>
+        <button data-tab="qotd">QOTD &amp; Flashcards</button>
         <button data-tab="coupons">Coupons</button>
         <button data-tab="scholarship">Scholarship &amp; Certs</button>
         <button data-tab="doubts">Doubt Desk <span id="nav-doubts-badge" class="badge badge-indigo">0</span></button>
@@ -494,6 +496,146 @@
             </thead>
             <tbody id="payments-tbody"></tbody>
           </table>
+        </div>
+      </section>
+
+      <!-- Tab: Tuition Fee Ledger, Receipts & Reminders -->
+      <section id="tab-fees" class="tab-panel hidden">
+        <div id="adm-fees-kpi" class="kpi-grid" style="margin-bottom:1.15rem;"></div>
+        <div class="grid-2" style="align-items:start;margin-bottom:1.25rem;">
+          <div class="card">
+            <h3>Create Fee Entry / Bulk Generate for Batch</h3>
+            <form id="adm-fee-form" class="form-grid">
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="fee-student">Single Student (or leave blank for Batch)</label>
+                  <select id="fee-student"><option value="">— Select Student —</option></select>
+                </div>
+                <div class="field">
+                  <label for="fee-group">Or Bulk Batch Group</label>
+                  <select id="fee-group"><option value="">— Select Batch —</option></select>
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="fee-month">Month *</label>
+                  <input id="fee-month" required placeholder="e.g. Jan 2027" />
+                </div>
+                <div class="field">
+                  <label for="fee-title">Fee Title</label>
+                  <input id="fee-title" value="Monthly Tuition Fee" />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="fee-due">Amount Due (₹) *</label>
+                  <input id="fee-due" type="number" min="1" value="1500" required />
+                </div>
+                <div class="field">
+                  <label for="fee-paid">Amount Paid Now (Single only)</label>
+                  <input id="fee-paid" type="number" min="0" value="0" />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="fee-due-date">Due Date</label>
+                  <input id="fee-due-date" type="date" />
+                </div>
+                <div class="field">
+                  <label for="fee-mode">Mode</label>
+                  <select id="fee-mode">
+                    <option value="Cash">Cash</option>
+                    <option value="UPI">UPI</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="">Pending</option>
+                  </select>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">Generate Fee Record(s)</button>
+            </form>
+          </div>
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <h3>Filter &amp; Export</h3>
+              <a href="/api/admin/export/fees.csv" class="btn btn-outline btn-sm">Export Fees CSV</a>
+            </div>
+            <div class="tabs" style="justify-content:flex-start;margin:0.5rem 0;">
+              <button type="button" class="tab-btn active fee-filter-btn" data-status="">All</button>
+              <button type="button" class="tab-btn fee-filter-btn" data-status="due">Due</button>
+              <button type="button" class="tab-btn fee-filter-btn" data-status="partial">Partial</button>
+              <button type="button" class="tab-btn fee-filter-btn" data-status="paid">Paid</button>
+            </div>
+            <p style="font-size:0.84rem;color:var(--muted);">Record full/partial payments to auto-generate numbered receipts and send Brevo email confirmation. Use <strong>WhatsApp</strong> for instant polite fee reminders.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Receipt &amp; Student</th>
+                <th>Month / Title</th>
+                <th>Due / Paid / Balance</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="adm-fees-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: Daily QOTD & AI Flashcards -->
+      <section id="tab-qotd" class="tab-panel hidden">
+        <div class="grid-2" style="align-items:start;margin-bottom:1.25rem;">
+          <div class="card">
+            <h3>Schedule Question of the Day (AI)</h3>
+            <form id="qotd-ai-form" class="form-grid">
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="qotd-date">Date *</label>
+                  <input id="qotd-date" type="date" required />
+                </div>
+                <div class="field">
+                  <label for="qotd-xp">Bonus XP</label>
+                  <input id="qotd-xp" type="number" min="5" max="100" value="15" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="qotd-topic">Topic *</label>
+                <input id="qotd-topic" required minlength="3" placeholder="e.g. Navodaya Number Series / Percentage" />
+              </div>
+              <button id="qotd-ai-btn" type="submit" class="btn btn-amber btn-sm">Generate &amp; Schedule with Gemini</button>
+            </form>
+            <div style="border-top:1px solid var(--border);padding-top:0.75rem;margin-top:0.5rem;">
+              <strong style="font-size:0.86rem;">Scheduled QOTDs</strong>
+              <div id="adm-qotd-list" style="display:grid;gap:0.5rem;margin-top:0.5rem;"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Publish AI Flashcard Deck &amp; Formula Sheet</h3>
+            <form id="adm-flash-form" class="form-grid">
+              <div class="field">
+                <label for="af-chapter">Chapter / Topic *</label>
+                <input id="af-chapter" required minlength="3" placeholder="e.g. Mensuration Area &amp; Volume" />
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="af-subject">Subject</label>
+                  <input id="af-subject" value="Mathematics" />
+                </div>
+                <div class="field">
+                  <label for="af-count">Cards (3–15)</label>
+                  <input id="af-count" type="number" min="3" max="15" value="8" />
+                </div>
+              </div>
+              <button id="af-gen-btn" type="submit" class="btn btn-primary btn-sm">Generate &amp; Publish to All Students</button>
+            </form>
+            <div style="border-top:1px solid var(--border);padding-top:0.75rem;margin-top:0.5rem;">
+              <strong style="font-size:0.86rem;">Curated Decks</strong>
+              <div id="adm-flash-list" style="display:grid;gap:0.5rem;margin-top:0.5rem;"></div>
+            </div>
+          </div>
         </div>
       </section>
 

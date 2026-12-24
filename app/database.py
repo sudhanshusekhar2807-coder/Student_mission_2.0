@@ -36,6 +36,9 @@ _TABLES_WITH_ID = {
     "privacy_requests",
     "coupons",
     "certificates",
+    "qotd_questions",
+    "flashcard_decks",
+    "fee_records",
 }
 
 
@@ -565,6 +568,69 @@ CREATE TABLE IF NOT EXISTS scholarship_campaign (
     registration_note TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS qotd_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    q_date TEXT NOT NULL UNIQUE,
+    question_text TEXT NOT NULL,
+    option_a TEXT NOT NULL,
+    option_b TEXT NOT NULL,
+    option_c TEXT NOT NULL,
+    option_d TEXT NOT NULL,
+    correct_option TEXT NOT NULL CHECK(correct_option IN ('A', 'B', 'C', 'D')),
+    explanation TEXT NOT NULL DEFAULT '',
+    topic TEXT NOT NULL DEFAULT '',
+    bonus_xp INTEGER NOT NULL DEFAULT 15,
+    created_by INTEGER,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS qotd_answers (
+    qotd_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    selected_option TEXT NOT NULL CHECK(selected_option IN ('A', 'B', 'C', 'D')),
+    is_correct INTEGER NOT NULL DEFAULT 0,
+    answered_at TEXT NOT NULL,
+    PRIMARY KEY (qotd_id, student_id),
+    FOREIGN KEY (qotd_id) REFERENCES qotd_questions(id) ON DELETE CASCADE,
+    FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS flashcard_decks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER,
+    owner_role TEXT NOT NULL CHECK(owner_role IN ('admin', 'student')),
+    title TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT '',
+    exam_level TEXT NOT NULL DEFAULT '',
+    target_all INTEGER NOT NULL DEFAULT 0,
+    cards_json TEXT NOT NULL DEFAULT '[]',
+    formula_sheet TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS fee_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    receipt_no TEXT NOT NULL UNIQUE,
+    student_id INTEGER NOT NULL,
+    month_label TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT 'Monthly Tuition Fee',
+    amount_due INTEGER NOT NULL,
+    amount_paid INTEGER NOT NULL DEFAULT 0,
+    due_date TEXT NOT NULL DEFAULT '',
+    payment_mode TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'due' CHECK(status IN ('due', 'partial', 'paid')),
+    notes TEXT NOT NULL DEFAULT '',
+    paid_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_fee_records_student ON fee_records (student_id, status);
+CREATE INDEX IF NOT EXISTS idx_flashcard_decks_owner ON flashcard_decks (owner_id, target_all);
 
 CREATE INDEX IF NOT EXISTS idx_rate_limits_key_time ON rate_limits (key, created_at);
 CREATE INDEX IF NOT EXISTS idx_otp_codes_lookup ON otp_codes (LOWER(email), purpose, consumed);

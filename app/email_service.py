@@ -368,3 +368,66 @@ def send_batch_alert_email(
         if own_client:
             cli.close()
     return sent
+
+
+def send_fee_reminder_email(
+    to_email: str,
+    student_name: str,
+    month_label: str,
+    title: str,
+    amount_due: int,
+    amount_paid: int,
+    due_date: str = "",
+    receipt_no: str = "",
+    client: Optional[httpx.Client] = None,
+) -> bool:
+    """Send a polite tuition fee reminder or payment receipt email (best-effort)."""
+    balance = max(0, int(amount_due) - int(amount_paid))
+    paid = balance == 0
+    safe_name = html.escape((student_name or "Student").strip())
+    safe_title = html.escape((title or "Monthly Tuition Fee").strip())
+    safe_month = html.escape((month_label or "").strip())
+    safe_due = html.escape((due_date or "Soon").strip())
+    safe_rcpt = html.escape((receipt_no or "").strip())
+
+    if paid:
+        subject = f"Fee Receipt ({receipt_no}) — {month_label} Paid | Student Mission 2.0"
+        heading = "Tuition Fee Received — Thank You!"
+        paragraphs = [
+            f"We have received your payment for <strong>{safe_title} ({safe_month})</strong>.",
+            (
+                f'<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:12px;">'
+                f'<strong>Receipt No:</strong> {safe_rcpt}<br/>'
+                f'<strong>Amount Paid:</strong> ₹{int(amount_paid)}<br/>'
+                f'<strong>Status:</strong> PAID</div>'
+            ),
+            "You can download or print your official receipt anytime from the <strong>My Fees</strong> tab in your Student Portal.",
+        ]
+    else:
+        subject = f"Fee Reminder: ₹{balance} Pending for {month_label} | Student Mission 2.0"
+        heading = "Friendly Tuition Fee Reminder"
+        paragraphs = [
+            f"This is a gentle reminder regarding <strong>{safe_title} ({safe_month})</strong>.",
+            (
+                f'<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:12px;">'
+                f'<strong>Total Fee:</strong> ₹{int(amount_due)}<br/>'
+                f'<strong>Paid So Far:</strong> ₹{int(amount_paid)}<br/>'
+                f'<strong>Pending Balance:</strong> ₹{balance}<br/>'
+                f'<strong>Due Date:</strong> {safe_due}</div>'
+            ),
+            "Please contact the institute office or pay at your next class. Ignore this email if you have already paid.",
+        ]
+    html_body = _wrap_notification_html(heading, safe_name, paragraphs, "Student Mission 2.0 Accounts Desk")
+    text_body = (
+        f"Hello {student_name or 'Student'},\n\n"
+        f"{title} ({month_label}) — Total: Rs.{amount_due}, Paid: Rs.{amount_paid}, Balance: Rs.{balance}.\n"
+        + (f"Receipt No: {receipt_no}\n" if paid else f"Due Date: {due_date or 'Soon'}\n")
+        + "\n— Student Mission 2.0"
+    )
+    return _send_brevo_email(
+        [{"email": to_email, **({"name": student_name.strip()} if student_name.strip() else {})}],
+        subject,
+        html_body,
+        text_body,
+        client=client,
+    )

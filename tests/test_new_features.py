@@ -582,4 +582,98 @@ def test_scholarship_page_and_verified_certificates_lifecycle(client: TestClient
     assert client.get(f"/api/public/verify/{code}").status_code == 404
 
 
+def test_qotd_flashcards_and_tuition_fee_ledger(client: TestClient) -> None:
+    # 1. QOTD: auto-picks from seeded published questions if unscheduled, awards Bonus XP & Hall of Fame
+    _login(client, "student@studentmission.in", "Student@123")
+    q1 = client.get("/api/student/qotd")
+    assert q1.status_code == 200
+    assert q1.json()["qotd"] is not None
+    assert "correct_option" not in q1.json()["qotd"]
+    ans = client.post("/api/student/qotd/answer", json={"selected_option": "A"})
+    assert ans.status_code == 200
+    assert ans.json()["xp_earned"] in (5, 15)
+    # Second answer attempt is idempotent (0 extra XP)
+    ans2 = client.post("/api/student/qotd/answer", json={"selected_option": "B"})
+    assert ans2.json()["already_answered"] is True
+    assert ans2.json()["xp_earned"] == 0
+    q_after = client.get("/api/student/qotd").json()
+    assert q_after["qotd"]["answered"] is True
+    assert len(q_after["hall_of_fame"]) == 1
+
+    # 2. Student generates personal AI flashcard deck (mocked Gemini)
+    fake_deck = {
+        "title": "SI & CI Mastery",
+        "cards": [
+            {"front": "Simple Interest formula?", "back": "(P * R * T) / 100"},
+            {"front": "CI Amount formula?", "back": "P * (1 + R/100)^T"},
+            {"front": "SI for 1 yr vs CI for 1 yr?", "back": "Equal when compounded annually"},
+        ],
+        "formula_sheet": "1. SI = PRT/100\n2. A = P(1+R/100)^T",
+    }
+    with patch("app.routes.student.generate_flashcards_and_formulas", return_value=fake_deck):
+        df = client.post(
+            "/api/student/flashcards/ai-generate",
+            json={"chapter": "Simple & Compound Interest", "subject": "Math", "card_count": 3},
+        )
+        assert df.status_code == 201, df.text
+        stu_deck_id = df.json()["deck"]["id"]
+    _logout(client)
+
+    # Admin publishes curated deck (visible to all) + manages fee ledger
+    _login(client, "admin@studentmission.in", "Admin@123")
+    with patch("app.routes.admin.generate_flashcards_and_formulas", return_value=fake_deck):
+        af = client.post(
+            "/api/admin/flashcards/ai-generate",
+            json={"chapter": "Ratio", "subject": "Math", "card_count": 3},
+        )
+        assert af.status_code == 201
+    _logout(client)
+
+    # Priya (other student) sees admin curated deck, NOT Student 1's personal deck
+    _login(client, "priya@studentmission.in", "Student@123")
+    priya_decks = client.get("/api/student/flashcards").json()["decks"]
+    assert all(d["id"] != stu_deck_id for d in priya_decks)
+    assert any(d["owner_role"] == "admin" for d in priya_decks)
+    _logout(client)
+
+    # 3. Tuition Fee Ledger: bulk generate for Group 1, record partial -> paid, remind, export CSV
+    _login(client, "admin@studentmission.in", "Admin@123")
+    fc = client.post(
+        "/api/admin/fees",
+        json={"group_id": 1, "month_label": "Jan 2027", "title": "Foundation Tuition", "amount_due": 1500, "due_date": "2027-01-05"},
+    )
+    assert fc.status_code == 201, fc.text
+    assert fc.json()["created_count"] >= 1
+    fees = client.get("/api/admin/fees?status_filter=due").json()["fees"]
+    fid = fees[0]["id"]
+
+    # Partial payment
+    p1 = client.patch(f"/api/admin/fees/{fid}", json={"amount_paid": 500, "payment_mode": "UPI"})
+    assert p1.status_code == 200
+    assert p1.json()["status"] == "partial"
+
+    # Full payment triggers Brevo receipt email hook
+    with patch("app.routes.admin.send_fee_reminder_email", return_value=True) as mock_fee_mail:
+        p2 = client.patch(f"/api/admin/fees/{fid}", json={"amount_paid": 1500, "payment_mode": "Cash"})
+        assert p2.status_code == 200
+        assert p2.json()["status"] == "paid"
+        assert mock_fee_mail.called
+        r_res = client.post(f"/api/admin/fees/{fid}/remind")
+        assert r_res.status_code == 200
+        assert r_res.json()["sent"] is True
+
+    csv_res = client.get("/api/admin/export/fees.csv")
+    assert csv_res.status_code == 200
+    assert "SMF-" in csv_res.text
+    _logout(client)
+
+    # Student sees own fee record & receipt
+    _login(client, "student@studentmission.in", "Student@123")
+    my_fees = client.get("/api/student/fees").json()
+    assert my_fees["summary"]["total_paid"] == 1500
+    assert my_fees["summary"]["total_pending"] == 0
+    assert my_fees["fees"][0]["receipt_no"].startswith("SMF-")
+
+
+
 
